@@ -19,6 +19,9 @@ class TerminalUI {
     this._loginCtrlCListener = null;
     this.contactIndex = 0;
     this.msgScroll = 0;
+    this.pendingRequests = 0;
+    this._uiMode = 'select';       // select=选择栏导航, input=命令/消息输入
+    this._selectStage = 'tab';     // tab=标签选择, list=列表选择
     this._initCommands();
     this._setupWsHandlers();
   }
@@ -27,7 +30,7 @@ class TerminalUI {
 
   _menu(items, options = {}) {
     return new Promise((resolve) => {
-      term.singleColumnMenu(items, options, (err, resp) => {
+      term.singleColumnMenu(items, Object.assign({ cancelable: true }, options), (err, resp) => {
         if (err || !resp || resp.canceled || resp.selectedIndex < 0) { resolve(-1); return; }
         resolve(resp.selectedIndex);
       });
@@ -52,6 +55,19 @@ class TerminalUI {
     term.clear();
     term.hideCursor(false);
     this._drawFull();
+
+    // 登录/注册界面窗口缩放时自动重绘（防抖），避免登录框错位
+    this._resizeRefreshing = false;
+    term.on('resize', () => {
+      if (!this._inMainScreen && !this._resizeRefreshing) {
+        this._resizeRefreshing = true;
+        setTimeout(() => {
+          this._resizeRefreshing = false;
+          this._loginFlow();
+        }, 200);
+      }
+    });
+
     await this._loginFlow();
   }
 
@@ -75,13 +91,19 @@ class TerminalUI {
 
   _put(x, y, text, color) {
     if (y < 0 || y >= this._screenH()) return;
-    text = String(text).slice(0, this._screenW() - x);
+    // 换行符会破坏全屏布局（多行消息/公告等），统一替换为空格
+    text = String(text).replace(/\n/g, ' ').slice(0, this._screenW() - x);
     term.moveTo(x, y);
     if (color) {
       if (typeof color === 'object') {
         term.colorRgb(color.r, color.g, color.b, text);
       } else {
-        term[color] ? term[color](text) : term(text);
+        // 支持链式样式如 'brightWhite.bgCyan'
+        const chain = String(color).split('.');
+        let fn = term;
+        for (const p of chain) fn = fn[p];
+        if (typeof fn === 'function') fn(text);
+        else term(text);
       }
     } else {
       term(text);
@@ -138,28 +160,47 @@ class TerminalUI {
     this._put(cx + 2, cy + 1, ' LocalChat - 命令行客户端 ', 'brightCyan');
     this._put(cx + 2, cy + 2, '\u2500'.repeat(CW - 4), 'gray');
 
-    this._put(cx + 2, cy + 3, ' 服务器: ' + this.client.wsUrl, 'gray');
-
     let ipUsers = [];
+    let serverOk = false;
     try {
       const res = await this.client.getUsersByIp();
-      ipUsers = Array.isArray(res) ? res : [];
-      // 服务器连接成功，通知外层记住该地址（仅成功才保存，避免错误配置残留）
-      if (Array.isArray(res) && this.onServerReachable) this.onServerReachable();
+      if (Array.isArray(res)) {
+        serverOk = true;
+        ipUsers = res;
+        // 服务器连接成功，通知外层记住该地址（仅成功才保存，避免错误配置残留）
+        if (this.onServerReachable) this.onServerReachable();
+      }
     } catch {}
     this._ipUsers = ipUsers;
+
+    // 服务器可达性：可达显示地址，不可达明确提示并提供恢复路径
+    if (serverOk) {
+      this._put(cx + 2, cy + 3, ' 服务器: ' + this.client.wsUrl, 'gray');
+    } else {
+      this._put(cx + 2, cy + 3, ' 服务器: ' + this.client.wsUrl + '  ⚠ 无法连接', 'red');
+      this._put(cx + 2, cy + CH - 4, ' ⚠ 未检测到服务器：可扫描局域网或手动修改地址', 'yellow');
+    }
+
+    // 菜单固定项 6 个（3 基础 + 扫描 + 改地址 + 退出），账号项最多 4 个，避免菜单超高溢出
+    const MAX_IP_USERS = 4;
+    const shownUsers = ipUsers.slice(0, MAX_IP_USERS);
+    if (ipUsers.length > MAX_IP_USERS) {
+      this._put(cx + 2, cy + CH - 4, ' 本机共 ' + ipUsers.length + ' 个账号，此处显示前 ' + MAX_IP_USERS + ' 个，其余可用ID登录', 'yellow');
+    }
 
     const items = [
       '1. 创建新账号',
       '2. 用ID登录',
       '3. 用昵称查找登录',
     ];
-    for (const u of ipUsers) {
-      items.push('  登录 ' + u.username + ' (#' + u.id + ')');
+    for (const u of shownUsers) {
+      items.push('  登录 ' + u.username + ' (#' + u.id + ') [' + u.ip + '-' + (u.ip_index || '?') + ']');
     }
+    items.push('4. 扫描局域网服务器');
+    items.push('5. 修改服务器地址');
     items.push('Q. 退出');
 
-    this._put(cx + 2, cy + CH - 2, ' 箭头选择, Enter 确认', 'gray');
+    this._put(cx + 2, cy + CH - 2, ' 箭头选择, Enter 确认, ESC 退出', 'gray');
 
     const idx = await this._menu(items, {
       x: cx + 3,
@@ -179,17 +220,101 @@ class TerminalUI {
       return;
     }
 
+    const accountStart = 3;
+    const scanIdx = accountStart + shownUsers.length;
+    const addrIdx = scanIdx + 1;
+
     if (idx === 0) {
       await this._doRegister(cx, cy, CW);
     } else if (idx === 1) {
       await this._doLoginById(cx, cy, CW);
     } else if (idx === 2) {
       await this._doLoginBySearch(cx, cy, CW);
-    } else if (idx >= 3 && ipUsers.length > 0 && idx < 3 + ipUsers.length) {
-      await this._loginAs(ipUsers[idx - 3].id);
+    } else if (idx >= accountStart && idx < scanIdx) {
+      await this._loginAs(shownUsers[idx - accountStart].id);
+    } else if (idx === scanIdx) {
+      await this._doScanServer();
+    } else if (idx === addrIdx) {
+      await this._doChangeServer();
     } else {
       await this._loginFlow();
     }
+  }
+
+  _clientPort() {
+    const m = (this.client.baseUrl || '').match(/:(\d+)$/);
+    return m ? parseInt(m[1]) : 3000;
+  }
+
+  // 扫描局域网中的 LocalChat 服务器并切换连接
+  async _doScanServer() {
+    this._drawFull();
+    const x = Math.max(0, Math.floor(this._screenW() / 2) - 22);
+    const y = Math.max(0, Math.floor(this._screenH() / 2) - 2);
+    this._put(x, y, '正在扫描局域网 (子网 1-254 并行探测)...', 'brightCyan');
+    this._put(x, y + 1, '端口: 3000 / ' + this._clientPort() + '  请稍候...', 'gray');
+
+    let found = [];
+    try {
+      const { scanLocalServers } = require('./scan');
+      found = await scanLocalServers({ ports: [3000, this._clientPort()] });
+    } catch { found = []; }
+
+    if (found.length === 0) {
+      this._put(x, y + 3, '未发现局域网 LocalChat 服务器', 'yellow');
+      this._put(x, y + 4, '请确认服务器已启动 (npm start)', 'gray');
+      await this._sleep(2000);
+      await this._loginFlow();
+      return;
+    }
+
+    this._drawFull();
+    this._put(x, y - 1, '发现 ' + found.length + ' 台服务器，选择连接 (ESC 返回):', 'brightCyan');
+    this._put(x, y, '\u2500'.repeat(44), 'gray');
+    const items = found.map((f) => '  ' + f.ip + ':' + f.port);
+    const sel = await this._menu(items, {
+      x: x + 2,
+      y: y + 1,
+      style: term.white,
+      selectedStyle: term.brightWhite.bgCyan,
+      itemMaxWidth: 44,
+    });
+    if (sel >= 0 && sel < found.length) {
+      const srv = found[sel];
+      this.client.setServer(srv.ip, srv.port);
+      this._put(x, y + found.length + 3, '已切换到 ' + srv.ip + ':' + srv.port, 'green');
+      await this._sleep(1000);
+    }
+    await this._loginFlow();
+  }
+
+  // 手动修改服务器地址
+  async _doChangeServer() {
+    this._drawFull();
+    const CW = 56;
+    const CH = 9;
+    const cx = Math.max(0, Math.floor((this._screenW() - CW) / 2));
+    const cy = Math.max(0, Math.floor((this._screenH() - CH) / 2));
+    this._box(cx, cy, CW, CH);
+    this._put(cx + 3, cy + 1, '修改服务器地址', 'brightCyan');
+    this._put(cx + 3, cy + 2, '\u2500'.repeat(CW - 6), 'gray');
+    this._put(cx + 3, cy + 4, '输入地址(如 192.168.1.5:3000):', 'white');
+    this._put(cx + 3, cy + 6, 'ESC 返回', 'gray');
+
+    const val = await this._input({ x: cx + 34, y: cy + 4, width: CW - 36, cancelable: true });
+    if (!val || !val.trim()) { await this._loginFlow(); return; }
+
+    let host = val.trim();
+    let port = 3000;
+    if (host.includes(':')) {
+      const parts = host.split(':');
+      host = parts[0];
+      port = parseInt(parts[1]) || 3000;
+    }
+    this.client.setServer(host, port);
+    this._put(cx + 3, cy + 7, '已切换至 ' + host + ':' + port + ' (连接成功后自动保存)', 'green');
+    await this._sleep(1200);
+    await this._loginFlow();
   }
 
   async _doRegister(cx, cy, CW) {
@@ -198,6 +323,7 @@ class TerminalUI {
     this._put(cx + 3, cy + 1, '创建新账号', 'brightCyan');
     this._put(cx + 3, cy + 2, '\u2500'.repeat(CW - 6), 'gray');
     this._put(cx + 3, cy + 4, '输入昵称:', 'white');
+    this._put(cx + 3, cy + 6, 'ESC 返回', 'gray');
 
     const username = await this._input({
       x: cx + 14,
@@ -224,7 +350,7 @@ class TerminalUI {
     try { this.friends = await this.client.getFriends(user.id); } catch { this.friends = []; }
     try { this.groups = await this.client.getGroups(user.id); } catch { this.groups = []; }
 
-    this._put(cx + 3, cy + 7, '注册成功! ID: ' + user.id + '  进入聊天...', 'green');
+    this._put(cx + 3, cy + 7, '注册成功! 账号: ' + user.ip + '-' + (user.ip_index || '?') + '  ID: ' + user.id + '  进入聊天...', 'green');
     await this._sleep(2000);
     this._showMainScreen();
   }
@@ -235,6 +361,7 @@ class TerminalUI {
     this._put(cx + 3, cy + 1, '用ID登录', 'brightCyan');
     this._put(cx + 3, cy + 2, '\u2500'.repeat(CW - 6), 'gray');
     this._put(cx + 3, cy + 4, '输入ID:', 'white');
+    this._put(cx + 3, cy + 6, 'ESC 返回', 'gray');
 
     const val = await this._input({
       x: cx + 12,
@@ -259,6 +386,7 @@ class TerminalUI {
     this._put(cx + 3, cy + 1, '用昵称查找登录', 'brightCyan');
     this._put(cx + 3, cy + 2, '\u2500'.repeat(CW - 6), 'gray');
     this._put(cx + 3, cy + 4, '输入昵称:', 'white');
+    this._put(cx + 3, cy + 6, 'ESC 返回', 'gray');
 
     const q = await this._input({
       x: cx + 14,
@@ -323,9 +451,26 @@ class TerminalUI {
   _showMainScreen() {
     this._inMainScreen = true;
     this._disableCtrlCExit();
+    this._uiMode = 'select';
+    this._selectStage = 'tab';
     this._drawFull();
     this._drawLayout();
     this._startKeyHandler();
+    // 进入主界面时检查待处理好友请求并提示
+    this._refreshPendingCount();
+    term.hideCursor(true);
+  }
+
+  // 查询并更新待处理好友请求数（驱动状态栏徽标与提示）
+  async _refreshPendingCount() {
+    try {
+      const res = await this.client.getPendingRequests(this.currentUser.id);
+      const n = Array.isArray(res) ? res.length : 0;
+      if (n !== this.pendingRequests) {
+        this.pendingRequests = n;
+        this._drawStatusBar();
+      }
+    } catch {}
   }
 
   _drawLayout() {
@@ -371,13 +516,14 @@ class TerminalUI {
       this._put(W, y, '\u2502', 'gray');
     }
 
-    // Tab bar
+    // Tab bar（选择模式时高亮当前阶段的选中标签）
+    const tabHighlight = this._selectStage === 'tab' ? 'brightWhite.bgCyan' : 'brightWhite';
     this._put(1, 2,
-      this.currentTab === 'friends' ? '[好友]' : '好友',
-      this.currentTab === 'friends' ? 'brightWhite' : 'white');
+      this.currentTab === 'friends' ? '[好友]' : ' 好友 ',
+      this.currentTab === 'friends' ? tabHighlight : 'white');
     this._put(8, 2,
-      this.currentTab === 'groups' ? '[群聊]' : '群聊',
-      this.currentTab === 'groups' ? 'brightWhite' : 'white');
+      this.currentTab === 'groups' ? '[群聊]' : ' 群聊 ',
+      this.currentTab === 'groups' ? tabHighlight : 'white');
 
     // Separator under tabs
     this._put(0, 3, '\u2500'.repeat(W), 'gray');
@@ -392,6 +538,10 @@ class TerminalUI {
       const y = 4 + i;
       this._put(0, y, ' '.repeat(W), 'white');
       const prefix = i === this.contactIndex ? '>' : ' ';
+      // 列表阶段：选中项反色高亮
+      const itemStyle = i === this.contactIndex && this._selectStage === 'list'
+        ? 'brightWhite.bgBlue'
+        : i === this.contactIndex ? 'brightWhite' : 'white';
 
       if (this.currentTab === 'friends') {
         const online = this.onlineUsers.has(Number(items[i].id));
@@ -399,10 +549,10 @@ class TerminalUI {
         const dotColor = online ? 'green' : 'gray';
         this._put(1, y, prefix, 'brightCyan');
         this._put(3, y, dot, dotColor);
-        this._put(5, y, items[i].username, i === this.contactIndex ? 'brightWhite' : 'white');
+        this._put(5, y, items[i].username, itemStyle);
       } else {
         const g = items[i];
-        this._put(1, y, prefix + ' ' + g.name, i === this.contactIndex ? 'brightWhite' : 'white');
+        this._put(1, y, prefix + ' ' + g.name, itemStyle);
         this._put(g.name.length + 4, y, '(' + g.member_count + ')', 'gray');
       }
     }
@@ -453,7 +603,22 @@ class TerminalUI {
     this._eraseLine(H - 2);
     this._put(0, H - 2, '\u2500'.repeat(W), 'gray');
     this._eraseLine(H - 1);
-    this._put(1, H - 1, '> ' + this.inputBuffer, 'white');
+
+    if (this._uiMode === 'select') {
+      // 选择模式：提示当前操作而不是输入框
+      if (this._selectStage === 'tab') {
+        this._put(1, H - 1, '←→切换 好友/群聊   Enter 确认   Ctrl+E 输入命令', 'gray');
+      } else {
+        const items = this.currentTab === 'friends' ? this.friends : this.groups;
+        if (items.length === 0) {
+          this._put(1, H - 1, (this.currentTab === 'friends' ? '暂无好友 ' : '暂无群聊 ') + '←→换标签   Ctrl+E 输入命令', 'yellow');
+        } else {
+          this._put(1, H - 1, '↑↓选择 ' + (this.currentTab === 'friends' ? '好友' : '群聊') + '   Enter 进入聊天   ←→改标签', 'gray');
+        }
+      }
+    } else {
+      this._put(1, H - 1, '> ' + this.inputBuffer, 'white');
+    }
   }
 
   _drawStatusBar() {
@@ -463,7 +628,14 @@ class TerminalUI {
     const conn = this.client.ws && this.client.ws.readyState === 1;
     this._eraseLine(H - 3);
     this._put(0, H - 3, ' '.repeat(this._screenW()));
-    this._put(1, H - 3, '在线:' + online + '  ' + (conn ? '●已连接' : '○断开') + '  Tab切换面板  Ctrl+C退出', 'gray');
+    let info = '在线:' + online + '  ' + (conn ? '●已连接' : '○断开');
+    if (this.pendingRequests > 0) {
+      info += '  📩请求:' + this.pendingRequests;
+    }
+    info += this._uiMode === 'select'
+      ? '  [选择] ←→标签 ↑↓列表 Enter确认 Ctrl+E命令'
+      : '  [输入] ESC退出命令/聊天 Ctrl+C退出';
+    this._put(1, H - 3, info, this.pendingRequests > 0 ? 'yellow' : 'gray');
 
     // 绘制完成后把光标移回输入栏，避免停在状态栏文字后面
     this._setCursorToInput();
@@ -529,6 +701,113 @@ class TerminalUI {
 
   // --- Key handling ---
 
+  // 选择模式按键：←→ 切换标签，Enter 确认后 ↑↓ 列表导航，Enter 进入聊天
+  _handleSelectKey(name) {
+    if (name === 'LEFT' || name === 'RIGHT' || name === 'TAB') {
+      this.currentTab = this.currentTab === 'friends' ? 'groups' : 'friends';
+      this.contactIndex = 0;
+      this._selectStage = 'tab';
+      this._drawSidebar();
+      this._drawInputBar();
+      return;
+    }
+
+    if (this._selectStage === 'tab') {
+      if (name === 'ENTER') {
+        this._selectStage = 'list';
+        this._drawSidebar();
+        this._drawInputBar();
+      }
+      return;
+    }
+
+    // list 阶段
+    if (name === 'UP') {
+      if (this.contactIndex > 0) {
+        this.contactIndex--;
+        this._drawSidebar();
+      }
+      return;
+    }
+
+    if (name === 'DOWN') {
+      const items = this.currentTab === 'friends' ? this.friends : this.groups;
+      if (this.contactIndex < items.length - 1) {
+        this.contactIndex++;
+        this._drawSidebar();
+      }
+      return;
+    }
+
+    if (name === 'ENTER') {
+      const items = this.currentTab === 'friends' ? this.friends : this.groups;
+      const type = this.currentTab === 'friends' ? 'friend' : 'group';
+      if (items.length > 0 && this.contactIndex < items.length) {
+        const item = items[this.contactIndex];
+        this.currentChatType = type;
+        this.currentChatId = item.id;
+        this.chatMessages = [];
+        this._loadChatHistory(type, item.id);
+        this._uiMode = 'input';
+        this._drawStatusBar();
+        this._drawHeader();
+        this._drawChatArea();
+        this._drawInputBar();
+        this._setCursorToInput();
+        term.hideCursor(false);
+      }
+      return;
+    }
+  }
+
+  // ESC 功能本体（普通 ESC 触发，或拆散序列判定失败后执行）
+  _doEsc() {
+    if (this._uiMode === 'select') {
+      // 选择模式：列表阶段返回标签阶段
+      if (this._selectStage === 'list') {
+        this._selectStage = 'tab';
+        this._drawSidebar();
+        this._drawInputBar();
+      }
+      return;
+    }
+
+    if (this.inputBuffer.length > 0) {
+      // 清空输入
+      this.inputBuffer = '';
+      this._drawInputBar();
+      this._setCursorToInput();
+    } else if (this.currentChatType && this.currentChatId) {
+      // 退出当前对话，回到选择模式（列表阶段，可继续上下选择）
+      this.currentChatType = null;
+      this.currentChatId = null;
+      this.chatMessages = [];
+      this._uiMode = 'select';
+      this._selectStage = 'list';
+      this._drawStatusBar();
+      this._drawHeader();
+      this._drawChatArea();
+      this._drawInputBar();
+      term.hideCursor(true);
+    } else {
+      // 无对话无输入：回到选择模式
+      this._uiMode = 'select';
+      this._drawStatusBar();
+      this._drawInputBar();
+      term.hideCursor(true);
+    }
+  }
+
+  // 切换到命令/输入模式（Ctrl+E）
+  _enterInputMode() {
+    if (this._uiMode === 'input') return;
+    this._uiMode = 'input';
+    this._drawStatusBar();
+    this._drawInputBar();
+    this._setCursorToInput();
+    term.hideCursor(false);
+  }
+
   _startKeyHandler() {
     if (this._keyStarted) return;
     this._keyStarted = true;
@@ -536,47 +815,30 @@ class TerminalUI {
     term.on('key', (name, matches, data) => {
       if (name === 'CTRL_C') { this._exit(); return; }
 
-      if (name === 'TAB') {
-        this.currentTab = this.currentTab === 'friends' ? 'groups' : 'friends';
-        this.contactIndex = 0;
-        this._drawSidebar();
+      // Ctrl+E: 从选择模式进入命令/输入模式
+      if (name === 'CTRL_E') {
+        this._enterInputMode();
         return;
       }
 
-      if (name === 'UP') {
-        if (this.contactIndex > 0) {
-          this.contactIndex--;
-          this._drawSidebar();
-        }
+      // ESC: 退出命令模式 / 退出当前对话 / 逐级返回
+      if (name === 'ESCAPE') {
+        this._doEsc();
         return;
       }
 
-      if (name === 'DOWN') {
-        const items = this.currentTab === 'friends' ? this.friends : this.groups;
-        if (this.contactIndex < items.length - 1) {
-          this.contactIndex++;
-          this._drawSidebar();
-        }
+      // 选择模式：方向键/Enter 导航，不处理字符输入
+      if (this._uiMode === 'select') {
+        this._handleSelectKey(name);
         return;
       }
+
+      // ===== 输入模式（聊天消息 / 斜杠命令）=====
 
       if (name === 'ENTER') {
-        // If user typed something, submit it first (commands like /help)
         if (this.inputBuffer.trim()) {
           this._submitInput();
-          return;
-        }
-        // Otherwise, select the highlighted contact
-        const items = this.currentTab === 'friends' ? this.friends : this.groups;
-        const type = this.currentTab === 'friends' ? 'friend' : 'group';
-        if (items.length > 0 && this.contactIndex < items.length) {
-          const item = items[this.contactIndex];
-          this.currentChatType = type;
-          this.currentChatId = item.id;
-          this.chatMessages = [];
-          this._loadChatHistory(type, item.id);
-          this._drawHeader();
-          this._drawChatArea();
+        } else {
           this._drawInputBar();
           this._setCursorToInput();
         }
@@ -592,28 +854,11 @@ class TerminalUI {
         return;
       }
 
-      if (name === 'ESCAPE') {
-        if (this.inputBuffer.length > 0) {
-          this.inputBuffer = '';
-        } else {
-          this.currentChatType = null;
-          this.currentChatId = null;
-          this.chatMessages = [];
-          this._drawHeader();
-          this._drawChatArea();
-          this._drawInputBar();
-          this._setCursorToInput();
-        }
-        this._drawInputBar();
-        this._setCursorToInput();
-        return;
-      }
-
       // Printable characters (including Chinese, Unicode)
       if (data) {
         const controlKeys = ['ENTER', 'BACKSPACE', 'DELETE', 'TAB', 'ESCAPE',
           'UP', 'DOWN', 'LEFT', 'RIGHT', 'HOME', 'END', 'PAGE_UP', 'PAGE_DOWN',
-          'CTRL_C', 'CTRL_T', 'CTRL_R', 'CTRL_S', 'INSERT'];
+          'CTRL_C', 'CTRL_E', 'CTRL_T', 'CTRL_R', 'CTRL_S', 'INSERT'];
         if (controlKeys.includes(name)) return;
 
         const code = typeof data.code === 'number' ? data.code : 0;
@@ -677,7 +922,7 @@ class TerminalUI {
       await this._handleCommand(content);
     } else {
       if (!this.currentChatType || !this.currentChatId) {
-        this._appendSystemMsg('先选择聊天对象 (上下键+Enter) 或输入 /help 查看帮助');
+        this._appendSystemMsg('先选择聊天对象（←→选标签 Enter确认 ↑↓选人 Enter进入）或输入 /help 查看帮助');
         this._drawInputBar();
         this._setCursorToInput();
         return;
@@ -709,7 +954,7 @@ class TerminalUI {
           const sender = Number(msg.sender_id) === Number(this.currentUser.id)
             ? '你'
             : (msg.sender_name || '#' + msg.sender_id);
-          const time = msg.created_at ? msg.created_at.slice(11, 16) : '';
+          const time = this._fmtTime(msg.created_at);
           const text = msg.file_id
             ? '[文件] ' + ((msg.file && msg.file.original_name) || msg.content)
             : msg.content;
@@ -933,11 +1178,12 @@ class TerminalUI {
   async _doShowRequests() {
     try {
       const requests = await this.client.getPendingRequests(this.currentUser.id);
-      if (!Array.isArray(requests) || requests.length === 0) { this._appendSystemMsg('暂无好友请求'); return; }
-      this._appendSystemMsg('--- 好友请求 ---');
+      if (!Array.isArray(requests) || requests.length === 0) { this._appendSystemMsg('暂无好友请求'); this._refreshPendingCount(); return; }
+      this._appendSystemMsg('--- 好友请求 (' + requests.length + ') ---');
       for (const r of requests) {
         this._appendSystemMsg('  #' + r.id + ' ' + r.username + ' (' + r.ip + ')  /accept ' + r.id);
       }
+      this._refreshPendingCount();
     } catch { this._appendSystemMsg('获取失败'); }
   }
 
@@ -947,6 +1193,7 @@ class TerminalUI {
       if (result.error) { this._appendSystemMsg(result.error); return; }
       this._appendSystemMsg('已接受好友请求');
       try { this.friends = await this.client.getFriends(this.currentUser.id); } catch {}
+      this._refreshPendingCount();
       this._drawSidebar();
     } catch { this._appendSystemMsg('操作失败'); }
   }
@@ -1133,7 +1380,7 @@ class TerminalUI {
       if (user && !user.error) {
         this._appendSystemMsg('--- 用户 #' + user.id + ' ---');
         this._appendSystemMsg('  昵称: ' + user.username);
-        this._appendSystemMsg('  IP: ' + (user.ip || '--'));
+        this._appendSystemMsg('  账号: ' + (user.ip || '--') + '-' + (user.ip_index || '?'));
         this._appendSystemMsg('  注册时间: ' + (user.created_at || '--'));
         return;
       }
@@ -1160,7 +1407,7 @@ class TerminalUI {
     this.client.on('new_private_msg', (data) => {
       if (!this._inMainScreen) return;
       const msg = data.message;
-      const time = msg.created_at ? msg.created_at.slice(11, 16) : '';
+      const time = this._fmtTime(msg.created_at);
       const isCurrent = this.currentChatType === 'friend' &&
         (Number(msg.sender_id) === Number(this.currentChatId) || Number(msg.receiver_id) === Number(this.currentChatId));
 
@@ -1176,7 +1423,7 @@ class TerminalUI {
     this.client.on('new_group_msg', (data) => {
       if (!this._inMainScreen) return;
       const msg = data.message;
-      const time = msg.created_at ? msg.created_at.slice(11, 16) : '';
+      const time = this._fmtTime(msg.created_at);
       const isCurrent = this.currentChatType === 'group' && Number(this.currentChatId) === Number(msg.group_id);
 
       if (isCurrent) {
@@ -1196,7 +1443,7 @@ class TerminalUI {
     this.client.on('new_file_msg', (data) => {
       if (!this._inMainScreen) return;
       const msg = data.message;
-      const time = msg.created_at ? msg.created_at.slice(11, 16) : '';
+      const time = this._fmtTime(msg.created_at);
       const isGroup = msg.type === 'group';
       const isCurrent = isGroup
         ? this.currentChatType === 'group' && Number(this.currentChatId) === Number(msg.group_id)
@@ -1271,11 +1518,14 @@ class TerminalUI {
 
     this.client.on('friend_request', () => {
       if (!this._inMainScreen) return;
+      this.pendingRequests++;
+      this._drawStatusBar();
       this._appendSystemMsg('[收到好友请求] 输入 /requests 查看, /accept <ID> 接受');
     });
 
     this.client.on('request_handled', () => {
       if (!this._inMainScreen) return;
+      this._refreshPendingCount();
       this._appendSystemMsg('[好友请求已处理]');
     });
 
@@ -1283,7 +1533,23 @@ class TerminalUI {
       if (!this._inMainScreen) return;
       try { this.friends = await this.client.getFriends(this.currentUser.id); } catch {}
       this._drawSidebar();
+      this._refreshPendingCount();
       this._appendSystemMsg('[新好友已添加]');
+    });
+
+    // 好友关系被对方解除：实时提示并刷新列表
+    this.client.on('friend_removed', (data) => {
+      if (!this._inMainScreen) return;
+      const who = (data && data.by && data.by.username) || (data && data.by && '#' + data.by.id) || '对方';
+      this._appendErrorMsg('⚠ ' + who + ' 删除了好友关系');
+      if (this.currentChatType === 'friend' && Number(this.currentChatId) === Number(data.by && data.by.id)) {
+        this.currentChatType = null;
+        this.currentChatId = null;
+        this.chatMessages = [];
+        this._drawHeader();
+        this._drawChatArea();
+      }
+      this._refreshFriendsList();
     });
 
     this.client.on('ws_close', () => {
@@ -1293,6 +1559,21 @@ class TerminalUI {
   }
 
   // --- Utilities ---
+
+  // 刷新好友/群聊列表（供事件处理器复用）
+  async _refreshFriendsList() {
+    try { this.friends = await this.client.getFriends(this.currentUser.id); } catch {}
+    try { this.groups = await this.client.getGroups(this.currentUser.id); } catch {}
+    this._drawSidebar();
+  }
+
+  // 服务器时间字段为 UTC，这里转换为本机本地时间显示（HH:MM）
+  _fmtTime(createdAt) {
+    if (!createdAt) return '';
+    const d = new Date(createdAt + 'Z');
+    if (isNaN(d.getTime())) return '';
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
 
   _sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));

@@ -16,7 +16,7 @@ window.APP = {
       const container = UI.getEl('existing-accounts');
       if (users.length > 0) {
         container.innerHTML = '<div class="existing-accounts-label">本机已有账号（点击登录）：</div>' + users
-          .map((u) => `<button class="existing-account-btn" data-user-id="${u.id}" data-username="${UI.escapeHtml(u.username)}"><strong>#${u.id}</strong> ${UI.escapeHtml(u.username)}</button>`)
+          .map((u) => `<button class="existing-account-btn" data-user-id="${u.id}" data-username="${UI.escapeHtml(u.username)}"><strong>#${u.id}</strong> ${UI.escapeHtml(u.username)} <span style="color:#888;font-size:12px">(${UI.escapeHtml(u.ip)}-${u.ip_index || '?'})</span></button>`)
           .join('');
         container.querySelectorAll('.existing-account-btn').forEach((btn) => {
           btn.addEventListener('click', () => this.loginWithExisting(Number(btn.dataset.userId), btn.dataset.username));
@@ -163,8 +163,12 @@ window.APP = {
     $('online-hosts-btn').addEventListener('click', () => this.showOnlineHosts());
 
     $('create-group-btn').addEventListener('click', async () => {
-      const friends = await API.getFriends(currentUser.id);
-      UI.showCreateGroupModal(friends);
+      try {
+        const friends = await API.getFriends(currentUser.id);
+        UI.showCreateGroupModal(friends);
+      } catch {
+        alert('获取好友列表失败');
+      }
     });
 
     $('confirm-create-group').addEventListener('click', () => this.createGroup());
@@ -202,11 +206,13 @@ window.APP = {
       if (!currentUser) return;
       const msg = data.message;
       CACHE.addMessage(
+        currentUser.id,
         'friend',
         Number(msg.sender_id) === Number(currentUser.id) ? msg.receiver_id : msg.sender_id,
         msg
       );
       CACHE.addMessage(
+        currentUser.id,
         'friend',
         Number(msg.sender_id) === Number(currentUser.id) ? msg.sender_id : msg.receiver_id,
         msg
@@ -225,7 +231,7 @@ window.APP = {
     WS.on('new_group_msg', (_data) => {
       if (!currentUser) return;
       const msg = _data.message;
-      CACHE.addMessage('group', msg.group_id, msg);
+      CACHE.addMessage(currentUser.id, 'group', msg.group_id, msg);
 
       if (UI.currentChatType === 'group' && Number(UI.currentChat) === Number(msg.group_id)) {
         UI.appendMessage(msg);
@@ -242,7 +248,7 @@ window.APP = {
           ? msg.receiver_id
           : msg.sender_id;
 
-      CACHE.updateMessage(type, id, msg.id, { status: 'recalled' });
+      CACHE.updateMessage(currentUser.id, type, id, msg.id, { status: 'recalled' });
 
       if (UI.currentChatType === type && Number(UI.currentChat) === Number(id)) {
         UI.updateMessageRecall(msg.id);
@@ -256,7 +262,7 @@ window.APP = {
       const id = type === 'group' ? msg.group_id : (
         Number(msg.sender_id) === Number(currentUser.id) ? msg.receiver_id : msg.sender_id
       );
-      CACHE.addMessage(type, id, msg);
+      CACHE.addMessage(currentUser.id, type, id, msg);
 
       if (UI.currentChatType === type && Number(UI.currentChat) === Number(id)) {
         UI.appendMessage(msg);
@@ -286,6 +292,28 @@ window.APP = {
     WS.on('new_friend', async () => {
       if (UI.currentTab === 'friends') {
         await this.refreshFriendList();
+      }
+    });
+
+    // 好友关系被对方解除：提示并刷新
+    WS.on('friend_removed', (data) => {
+      if (!currentUser) return;
+      const by = (data && data.by) || {};
+      const errEl = document.createElement('div');
+      errEl.style.cssText = 'position:fixed;top:60px;left:50%;transform:translateX(-50%);padding:10px 24px;background:#e94560;color:#fff;border-radius:6px;font-size:14px;z-index:9999;box-shadow:0 4px 12px rgba(0,0,0,0.3)';
+      errEl.textContent = `⚠ ${by.username || ('#' + by.id) || '对方'} 已解除好友关系`;
+      document.body.appendChild(errEl);
+      setTimeout(() => errEl.remove(), 4000);
+      if (UI.currentChatType === 'friend' && Number(UI.currentChat) === Number(by.id)) {
+        UI.currentChat = null;
+        UI.currentChatType = null;
+        UI.getEl('messages').innerHTML = '<div class="no-chat-selected"><p>选择一个好友或群聊开始聊天</p></div>';
+        UI.getEl('chat-title').textContent = '选择一个好友或群聊开始聊天';
+        UI.getEl('chat-members').textContent = '';
+        UI.getEl('chat-input-area').classList.add('hidden');
+      }
+      if (UI.currentTab === 'friends') {
+        this.refreshFriendList();
       }
     });
 
@@ -355,11 +383,13 @@ window.APP = {
   },
 
   async enterApp(user) {
+    // 取消注册后挂起的自动进入定时器，避免覆盖手动登录的账号
+    clearTimeout(this._enterAppTimer);
     currentUser = user;
     CACHE.saveUser(user);
 
     UI.getEl('my-username').textContent = user.username;
-    UI.getEl('my-ip').textContent = `IP: ${user.ip}`;
+    UI.getEl('my-ip').textContent = `IP: ${user.ip}${user.ip_index ? '-' + user.ip_index : ''}`;
     UI.getEl('my-avatar').textContent = user.username.charAt(0).toUpperCase();
 
     UI.hide('login-page');
@@ -390,10 +420,13 @@ window.APP = {
 
     const idEl = UI.getEl('new-user-id');
     idEl.style.display = 'block';
-    idEl.innerHTML = `注册成功！你的账号ID是：<strong>${result.user.id}</strong>，请牢记此ID用于登录`;
+    // 显示 IP-序号 形式（如 192.168.43.4-2），即本机第 N 个账号
+    const ipLabel = `${result.user.ip}-${result.user.ip_index || '?'}`;
+    idEl.innerHTML = `注册成功！你的账号是 <strong>${ipLabel}</strong> (#${result.user.id})，请牢记此ID用于登录`;
     idEl.scrollIntoView({ behavior: 'smooth' });
 
-    setTimeout(() => this.enterApp(result.user), 3000);
+    clearTimeout(this._enterAppTimer);
+    this._enterAppTimer = setTimeout(() => this.enterApp(result.user), 3000);
   },
 
   async loginWithId() {
@@ -423,7 +456,13 @@ window.APP = {
       UI.getEl('login-info').textContent = '请输入昵称';
       return;
     }
-    const results = await API.searchUsers(q);
+    let results = [];
+    try {
+      results = await API.searchUsers(q);
+    } catch {
+      UI.getEl('login-info').textContent = '搜索失败，请检查服务器连接';
+      return;
+    }
     const filtered = results.filter((u) => Number(u.id) !== Number(currentUser ? currentUser.id : -1));
     const container = UI.getEl('login-search-results');
 
@@ -481,11 +520,36 @@ window.APP = {
 
   logout() {
     if (!confirm('确认退出登录？')) return;
+    clearTimeout(this._enterAppTimer);
     WS.disconnect();
     CACHE.clearUser();
     currentUser = null;
+    // 重置界面状态，防止下一个账号看到上一个账号的残留（对话/在线/黑名单/预览缓存）
+    UI.currentChat = null;
+    UI.currentChatType = null;
+    UI.currentTab = 'friends';
+    UI.onlineUsers = new Set();
+    UI.blockedUsers = new Set();
+    UI._chatLoadToken++;
+    UI._cachedText = {};
+    UI._loadingText = new Set();
+    UI._mentionMembers = null;
+    mentionState = null;
     UI.hide('app');
     UI.show('login-page');
+    // 清空全部输入类状态，防止账号间残留（历史单账号架构遗留）
+    UI.getEl('message-input').value = '';
+    UI.getEl('file-input').value = '';
+    UI.getEl('search-input').value = '';
+    UI.getEl('add-friend-input').value = '';
+    UI.getEl('add-friend-id-input').value = '';
+    UI.getEl('group-name-input').value = '';
+    UI.getEl('rename-input').value = '';
+    UI.getEl('announcement-input').value = '';
+    UI.getEl('message-input').disabled = false;
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === 'friends');
+    });
     UI.getEl('login-username').value = '';
     UI.getEl('login-id').value = '';
     UI.getEl('login-info').textContent = '';
@@ -520,8 +584,12 @@ window.APP = {
 
   async refreshFriendRequestsBadge() {
     if (!currentUser) return;
-    const requests = await API.getPendingRequests(currentUser.id);
-    UI.showFriendRequestBadge(requests.length);
+    try {
+      const requests = await API.getPendingRequests(currentUser.id);
+      UI.showFriendRequestBadge(requests.length);
+    } catch {
+      UI.showFriendRequestBadge(0);
+    }
   },
 
   async switchTab(tab) {
@@ -542,9 +610,12 @@ window.APP = {
     const input = UI.getEl('search-input');
     const q = input.value.trim();
     if (!q) return;
-
-    const results = await API.searchUsers(q);
-    UI.showSearchResults(results);
+    try {
+      const results = await API.searchUsers(q);
+      UI.showSearchResults(results);
+    } catch {
+      alert('搜索失败，请检查网络');
+    }
   },
 
   async addFriend(friendId) {
@@ -578,10 +649,10 @@ window.APP = {
     const isOnline = UI.onlineUsers.has(Number(user.id));
 
     UI.getEl('profile-content').innerHTML = `
-      <div class="profile-avatar-large" style="background:${color}">${user.username.charAt(0).toUpperCase()}</div>
+      <div class="profile-avatar-large" style="background:${color}">${UI.escapeHtml(user.username.charAt(0).toUpperCase())}</div>
       <div class="profile-field"><span class="profile-field-label">ID</span><span class="profile-field-value">#${user.id}</span></div>
       <div class="profile-field"><span class="profile-field-label">昵称</span><span class="profile-field-value">${UI.escapeHtml(user.username)}</span></div>
-      <div class="profile-field"><span class="profile-field-label">IP</span><span class="profile-field-value">${user.ip}</span></div>
+      <div class="profile-field"><span class="profile-field-label">IP</span><span class="profile-field-value">${UI.escapeHtml(user.ip)}${user.ip_index ? '-' + user.ip_index : ''}</span></div>
       <div class="profile-field"><span class="profile-field-label">状态</span><span class="profile-field-value" style="color:${isOnline ? '#4ade80' : '#888'}">${isOnline ? '在线' : '离线'}</span></div>
       <div class="profile-field"><span class="profile-field-label">注册时间</span><span class="profile-field-value">${user.created_at || '--'}</span></div>
     `;
@@ -589,7 +660,14 @@ window.APP = {
   },
 
   async showOnlineHosts() {
-    const result = await API.getOnlineUsers();
+    let result = [];
+    try {
+      result = await API.getOnlineUsers();
+    } catch {
+      UI.getEl('online-hosts-body').innerHTML = '<div class="no-results">获取在线用户失败</div>';
+      UI.show('online-hosts-modal');
+      return;
+    }
     const body = UI.getEl('online-hosts-body');
 
     // merge online user info with current online status
@@ -602,7 +680,10 @@ window.APP = {
       return;
     }
 
-    const friends = await API.getFriends(currentUser.id);
+    let friends = [];
+    try {
+      friends = await API.getFriends(currentUser.id);
+    } catch {}
     const friendIds = new Set(friends.map((f) => Number(f.id)));
 
     body.innerHTML = onlineUsers.map((u) => {
@@ -697,6 +778,10 @@ window.APP = {
       return;
     }
 
+    // 上传前捕获目标对话，防止上传期间切换对话导致文件发错对象
+    const chatType = UI.currentChatType;
+    const chatId = UI.currentChat;
+
     const result = await API.uploadFile(file, currentUser.id);
     if (result.error) {
       alert(result.error);
@@ -704,10 +789,10 @@ window.APP = {
     }
 
     const data = { fileId: result.file.id };
-    if (UI.currentChatType === 'friend') {
-      data.receiverId = UI.currentChat;
+    if (chatType === 'friend') {
+      data.receiverId = chatId;
     } else {
-      data.groupId = UI.currentChat;
+      data.groupId = chatId;
     }
     WS.sendFileMsg(data);
   },
@@ -766,7 +851,7 @@ window.APP = {
       .map(
         (m, i) => `
       <div class="mention-item ${i === 0 ? 'active' : ''}" data-userid="${m.id}" data-username="${UI.escapeHtml(m.username)}">
-        <span class="mention-item-avatar" style="background:${colors[Number(m.id) % colors.length]}">${m.username.charAt(0).toUpperCase()}</span>
+        <span class="mention-item-avatar" style="background:${colors[Number(m.id) % colors.length]}">${UI.escapeHtml(m.username.charAt(0).toUpperCase())}</span>
         <span>${UI.escapeHtml(m.username)}</span>
       </div>
     `
@@ -822,8 +907,12 @@ window.APP = {
 
   async refreshBlockedUsers() {
     if (!currentUser) return;
-    const blocked = await API.getBlockedUsers(currentUser.id);
-    UI.blockedUsers = new Set(blocked.map((b) => Number(b.id)));
+    try {
+      const blocked = await API.getBlockedUsers(currentUser.id);
+      UI.blockedUsers = new Set(blocked.map((b) => Number(b.id)));
+    } catch {
+      UI.blockedUsers = new Set();
+    }
   },
 
   async showAddGroupMember(groupId) {
@@ -953,7 +1042,7 @@ window.APP = {
     const announcement = data.group.announcement || '暂无公告';
 
     const isCreator = Number(data.group.creator_id) === Number(currentUser.id);
-    display.innerHTML = `<div class="announcement-text">${UI.escapeHtml(announcement)}</div>`;
+    display.innerHTML = `<div class="announcement-text">${UI.escapeHtml(announcement).replace(/\n/g, '<br>')}</div>`;
 
     if (isCreator) {
       editArea.classList.remove('hidden');

@@ -3,7 +3,20 @@ const logger = require('../logger');
 
 class UserModel {
   static findByIp(ip) {
-    return getDb().prepare('SELECT * FROM users WHERE ip = ? ORDER BY created_at DESC').all(ip);
+    // 按注册顺序（id 升序），保证 IP-序号 与注册顺序一致
+    return getDb().prepare('SELECT * FROM users WHERE ip = ? ORDER BY id ASC').all(ip);
+  }
+
+  // 按 IP 查询并附带账号序号（该 IP 下第几个注册，从 1 开始）
+  static findByIpWithIndex(ip) {
+    const users = this.findByIp(ip);
+    return users.map((u, i) => ({ ...u, ip_index: i + 1 }));
+  }
+
+  // 指定账号在该 IP 下的序号（IP-N 的 N）
+  static getAccountIndex(ip, id) {
+    const row = getDb().prepare('SELECT COUNT(*) as c FROM users WHERE ip = ? AND id <= ?').get(ip, id);
+    return row ? row.c : 1;
   }
 
   static findById(id) {

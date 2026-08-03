@@ -7,8 +7,13 @@ const router = express.Router();
 
 const USERNAME_MAX = 20;
 
+// 规范化客户端 IP：IPv6 映射地址 ::ffff:x.x.x.x 还原为 IPv4
+function normalizeIp(ip) {
+  return String(ip || '').replace(/^::ffff:/, '');
+}
+
 router.post('/register', (req, res) => {
-  logger.info(`注册请求: ip=${req.ip} username=${req.body.username}`);
+  logger.info(`注册请求: ip=${normalizeIp(req.ip)} username=${req.body.username}`);
   try {
     const { username } = req.body;
     if (!username || !username.trim()) {
@@ -18,7 +23,10 @@ router.post('/register', (req, res) => {
       return res.status(400).json({ error: `用户名不能超过 ${USERNAME_MAX} 个字符` });
     }
 
-    const user = UserModel.create(req.ip, username.trim());
+    const ip = normalizeIp(req.ip);
+    const user = UserModel.create(ip, username.trim());
+    // 返回账号序号（IP-N 的 N），方便客户端显示 "IP-N"
+    user.ip_index = UserModel.getAccountIndex(ip, user.id);
     res.json({ user });
   } catch (err) {
     logger.error(`注册失败: ${err.message}`);
@@ -34,6 +42,8 @@ router.post('/login', (req, res) => {
     const user = UserModel.findById(parseInt(id));
     if (!user) return res.status(404).json({ error: '用户不存在' });
 
+    // 附带账号序号，供客户端显示 "IP-N"
+    user.ip_index = UserModel.getAccountIndex(user.ip, user.id);
     logger.info(`用户登录: id=${user.id} username=${user.username}`);
     res.json({ user });
   } catch (err) {
@@ -44,8 +54,8 @@ router.post('/login', (req, res) => {
 
 router.get('/by-ip', (req, res) => {
   try {
-    const ip = req.ip;
-    const users = UserModel.findByIp(ip);
+    const ip = normalizeIp(req.ip);
+    const users = UserModel.findByIpWithIndex(ip);
     res.json(users);
   } catch (err) {
     logger.error(`获取IP用户列表失败: ${err.message}`);
@@ -91,6 +101,8 @@ router.get('/me', (req, res) => {
     if (!id) return res.status(400).json({ error: '缺少用户ID' });
     const user = UserModel.findById(id);
     if (!user) return res.status(404).json({ error: '用户不存在' });
+    // 附带账号序号（IP-N 的 N）
+    user.ip_index = UserModel.getAccountIndex(user.ip, user.id);
     res.json(user);
   } catch (err) {
     logger.error(`获取用户信息失败: ${err.message}`);

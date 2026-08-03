@@ -285,6 +285,16 @@ class Client {
       this.ws = null;
     }
   }
+
+  // 切换服务器地址并立即重连（用于扫描/手动修改服务器后）
+  setServer(host, port) {
+    this.baseUrl = `http://${host}:${port}`;
+    this.wsUrl = `ws://${host}:${port}`;
+    this.disconnect();
+    this._manualClose = false;
+    this._kicked = false;
+    this.wsConnect();
+  }
 }
 
 module.exports = Client;

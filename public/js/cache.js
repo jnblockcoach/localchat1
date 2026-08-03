@@ -1,16 +1,17 @@
 window.CACHE = {
   MAX_PER_CONVERSATION: 100,
-  CACHE_VERSION: 2,
+  CACHE_VERSION: 3,
   VERSION_KEY: 'chat_cache_version',
   USER_KEY: 'chat_current_user',
 
-  getKey(type, id) {
-    return `chat_cache_${type}_${id}`;
+  // 缓存键含用户维度：不同账号的聊天记录互不可见
+  getKey(uid, type, id) {
+    return `chat_cache_${uid}_${type}_${id}`;
   },
 
-  getMessages(type, id) {
+  getMessages(uid, type, id) {
     try {
-      const key = this.getKey(type, id);
+      const key = this.getKey(uid, type, id);
       const raw = localStorage.getItem(key);
       return raw ? JSON.parse(raw) : [];
     } catch {
@@ -18,34 +19,34 @@ window.CACHE = {
     }
   },
 
-  setMessages(type, id, messages) {
-    const key = this.getKey(type, id);
+  setMessages(uid, type, id, messages) {
+    const key = this.getKey(uid, type, id);
     const trimmed = messages.slice(-this.MAX_PER_CONVERSATION);
     try {
       localStorage.setItem(key, JSON.stringify(trimmed));
     } catch {}
   },
 
-  addMessage(type, id, message) {
-    const messages = this.getMessages(type, id);
+  addMessage(uid, type, id, message) {
+    const messages = this.getMessages(uid, type, id);
     const exists = messages.some((m) => Number(m.id) === Number(message.id));
     if (!exists) {
       messages.push(message);
-      this.setMessages(type, id, messages);
+      this.setMessages(uid, type, id, messages);
     }
   },
 
-  updateMessage(type, id, messageId, updates) {
-    const messages = this.getMessages(type, id);
+  updateMessage(uid, type, id, messageId, updates) {
+    const messages = this.getMessages(uid, type, id);
     const idx = messages.findIndex((m) => Number(m.id) === Number(messageId));
     if (idx !== -1) {
       messages[idx] = { ...messages[idx], ...updates };
-      this.setMessages(type, id, messages);
+      this.setMessages(uid, type, id, messages);
     }
   },
 
-  clear(type, id) {
-    localStorage.removeItem(this.getKey(type, id));
+  clear(uid, type, id) {
+    localStorage.removeItem(this.getKey(uid, type, id));
   },
 
   saveUser(user) {

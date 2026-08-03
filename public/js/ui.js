@@ -4,6 +4,7 @@ window.UI = {
   currentTab: 'friends',
   onlineUsers: new Set(),
   blockedUsers: new Set(),
+  _chatLoadToken: 0,
 
   show(elementId) {
     document.getElementById(elementId).classList.remove('hidden');
@@ -29,7 +30,7 @@ window.UI = {
         const id = type === 'friend' ? item.id : item.id;
         const name = type === 'friend' ? item.username : item.name;
         const sub = type === 'friend' ? item.ip : `${item.member_count} 人`;
-        const avatar = name.charAt(0).toUpperCase();
+        const avatar = this.escapeHtml(String(name).charAt(0).toUpperCase());
         const colors = [
           '#e94560',
           '#0f3460',
@@ -77,6 +78,13 @@ window.UI = {
   },
 
   async loadChatView(type, id) {
+    // 加载令牌：防止切换对话后，旧对话的异步响应覆盖新对话界面
+    const token = ++this._chatLoadToken;
+    const stillCurrent = () =>
+      this._chatLoadToken === token &&
+      this.currentChatType === type &&
+      Number(this.currentChat) === Number(id);
+
     const titleEl = this.getEl('chat-title');
     const membersEl = this.getEl('chat-members');
     const msgContainer = this.getEl('messages');
@@ -97,13 +105,20 @@ window.UI = {
     } else {
       try {
         const data = await API.getGroupInfo(id, currentUser.id);
+        if (!stillCurrent()) return;
         titleEl.textContent = data.group.name;
-        // 成员名必须先转义再拼入 HTML，防止恶意用户名注入脚本
-        const names = data.members.map((m) => this.escapeHtml(String(m.username))).join(', ');
+        // 成员名必须先转义再拼入 HTML，防止恶意用户名注入脚本；超长时截断
+        const MAX_SHOW = 10;
+        const shown = data.members.slice(0, MAX_SHOW);
+        let names = shown.map((m) => this.escapeHtml(String(m.username))).join(', ');
+        if (data.members.length > MAX_SHOW) {
+          names += ` 等${data.members.length}人`;
+        }
         const isCreator = Number(data.group.creator_id) === Number(currentUser.id);
         const myRole = data.members.find((m) => Number(m.id) === Number(currentUser.id))?.role;
 
         const muteStatus = await API.getMuteStatus(currentUser.id, id);
+        if (!stillCurrent()) return;
         const isMuted = muteStatus.muted;
 
         let adminBtns = '';
@@ -127,14 +142,15 @@ window.UI = {
 
         membersEl.innerHTML = `成员 (${data.members.length}人): ${names} ${adminBtns}`;
       } catch {
+        if (!stillCurrent()) return;
         titleEl.textContent = '群聊';
         membersEl.textContent = '';
       }
     }
 
-    const cached = CACHE.getMessages(type, id);
+    const cached = CACHE.getMessages(currentUser.id, type, id);
     if (cached.length > 0) {
-      this.renderMessages(cached);
+      if (stillCurrent()) this.renderMessages(cached);
     }
 
     try {
@@ -144,17 +160,21 @@ window.UI = {
       } else {
         messages = await API.getGroupHistory(id, 100, currentUser.id);
       }
-      CACHE.setMessages(type, id, messages);
+      if (!stillCurrent()) return;
+      CACHE.setMessages(currentUser.id, type, id, messages);
       this.renderMessages(messages);
     } catch {
+      if (!stillCurrent()) return;
       if (cached.length === 0) {
         msgContainer.innerHTML = '<div class="no-chat-selected"><p>暂无消息</p></div>';
       }
     }
 
-    setTimeout(() => {
-      msgContainer.scrollTop = msgContainer.scrollHeight;
-    }, 50);
+    if (stillCurrent()) {
+      setTimeout(() => {
+        msgContainer.scrollTop = msgContainer.scrollHeight;
+      }, 50);
+    }
   },
 
   renderMessages(messages) {
@@ -191,12 +211,17 @@ window.UI = {
     } else if (['mp3', 'wav'].includes(ext)) {
       body = `<audio src="${previewUrl}" class="file-preview-audio" controls preload="metadata"></audio>`;
     } else if (['md', 'txt'].includes(ext)) {
-      const textContent = this._cachedText[file.id];
-      if (textContent) {
-        body = `<div class="file-preview-text">${this.renderMarkdown(textContent)}</div>`;
+      // 大文件不自动预览，避免渲染卡死
+      if (file.size > 200 * 1024) {
+        body = '<div class="file-preview-text-loading" style="color:#888">文件较大 (' + fileSize + ')，请点击 ⬇ 下载查看</div>';
       } else {
-        body = '<div class="file-preview-text-loading">加载中...</div>';
-        this._loadTextPreview(file.id, previewUrl);
+        const textContent = this._cachedText[file.id];
+        if (textContent) {
+          body = `<div class="file-preview-text">${this.renderMarkdown(textContent)}</div>`;
+        } else {
+          body = `<div class="file-preview-text-loading" data-file-id="${file.id}">加载中...</div>`;
+          this._loadTextPreview(file.id, previewUrl);
+        }
       }
     }
 
@@ -229,17 +254,27 @@ window.UI = {
   async _loadTextPreview(fileId, url) {
     if (this._loadingText.has(fileId)) return;
     this._loadingText.add(fileId);
+    // 精确选择对应消息的加载占位，避免多条文本消息时错位更新
+    const pickEl = () => document.querySelector(`.file-preview-text-loading[data-file-id="${fileId}"]`);
     try {
       const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
       const text = await res.text();
+      // 缓存上限：循环删除最旧项，防止大量文件撑爆内存
+      const keys = Object.keys(this._cachedText);
+      while (keys.length >= 50) {
+        delete this._cachedText[keys.shift()];
+      }
       this._cachedText[fileId] = text;
-      const el = document.querySelector('.message-bubble .file-preview-text-loading');
+      const el = pickEl();
       if (el) {
         el.outerHTML = `<div class="file-preview-text">${this.renderMarkdown(text)}</div>`;
       }
     } catch {
-      const el = document.querySelector('.message-bubble .file-preview-text-loading');
+      const el = pickEl();
       if (el) el.textContent = '加载失败';
+    } finally {
+      this._loadingText.delete(fileId);
     }
   },
 
@@ -301,10 +336,9 @@ window.UI = {
       `;
     }
 
-    const highlighted = this.escapeHtml(msg.content).replace(
-      /@(\w+)/g,
-      '<span class="mention-highlight">@$1</span>'
-    );
+    const highlighted = this.escapeHtml(msg.content)
+      .replace(/\n/g, '<br>')
+      .replace(/@(\w+)/g, '<span class="mention-highlight">@$1</span>');
 
     return `
       <div class="message ${side}" data-id="${msg.id}">
