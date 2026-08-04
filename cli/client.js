@@ -90,6 +90,13 @@ class Client {
     });
   }
 
+  rejectFriend(userId, friendId) {
+    return this.api('/api/friends/reject', {
+      method: 'POST',
+      body: JSON.stringify({ userId, friendId }),
+    });
+  }
+
   deleteFriend(userId, friendId) {
     return this.api('/api/friends', {
       method: 'DELETE',

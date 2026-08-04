@@ -20,7 +20,9 @@ class TerminalUI {
     this.contactIndex = 0;
     this.msgScroll = 0;
     this.pendingRequests = 0;
-    this._uiMode = 'select';       // select=选择栏导航, input=命令/消息输入
+    this._reqList = [];
+    this._reqIndex = 0;
+    this._uiMode = 'select';       // select=选择栏导航, input=命令/消息输入, requests=好友请求视图
     this._selectStage = 'tab';     // tab=标签选择, list=列表选择
     this._initCommands();
     this._setupWsHandlers();
@@ -461,14 +463,18 @@ class TerminalUI {
     term.hideCursor(true);
   }
 
-  // 查询并更新待处理好友请求数（驱动状态栏徽标与提示）
+  // 查询并更新待处理好友请求数（驱动状态栏徽标与顶部横幅）
   async _refreshPendingCount() {
     try {
       const res = await this.client.getPendingRequests(this.currentUser.id);
       const n = Array.isArray(res) ? res.length : 0;
       if (n !== this.pendingRequests) {
         this.pendingRequests = n;
-        this._drawStatusBar();
+        // 请求视图模式由视图自身重绘，避免覆盖
+        if (this._uiMode !== 'requests') {
+          this._drawStatusBar();
+          this._drawChatArea();
+        }
       }
     } catch {}
   }
@@ -483,6 +489,7 @@ class TerminalUI {
   }
 
   _drawHeader() {
+    if (this._uiMode === 'requests') return;
     const W = this._screenW();
     this._eraseLine(0);
     const title = ' Chater';
@@ -501,6 +508,7 @@ class TerminalUI {
   }
 
   _drawSidebar() {
+    if (this._uiMode === 'requests') return;
     const W = this._sidebarW();
     const H = this._screenH();
 
@@ -571,10 +579,16 @@ class TerminalUI {
       this._put(sideW + 1, y, ' '.repeat(Math.max(0, chatW - 1)));
     }
 
+    // 顶部横幅：有待处理好友请求时显示，并标注 [R] 操作
+    const startY = this.pendingRequests > 0 ? 3 : 2;
+    if (this.pendingRequests > 0) {
+      this._put(sideW + 2, 2, '📩 收到 ' + this.pendingRequests + ' 条好友请求  [R]查看详情', 'yellow');
+    }
+
     if (this.currentChatType && this.currentChatId) {
       const visible = this.chatMessages.slice(-(H - 6));
       for (let i = 0; i < visible.length; i++) {
-        const y = 2 + i;
+        const y = startY + i;
         if (y >= H - 4) break;
         const msg = visible[i];
         const text = msg.text.slice(0, Math.max(1, chatW - 2));
@@ -583,7 +597,7 @@ class TerminalUI {
     } else if (this.chatMessages.length > 0) {
       const visible = this.chatMessages.slice(-(H - 6));
       for (let i = 0; i < visible.length; i++) {
-        const y = 2 + i;
+        const y = startY + i;
         if (y >= H - 4) break;
         const msg = visible[i];
         const text = msg.text.slice(0, Math.max(1, chatW - 2));
@@ -597,6 +611,7 @@ class TerminalUI {
   }
 
   _drawInputBar() {
+    if (this._uiMode === 'requests') return;
     const H = this._screenH();
     const W = this._screenW();
 
@@ -622,6 +637,7 @@ class TerminalUI {
   }
 
   _drawStatusBar() {
+    if (this._uiMode === 'requests') return;
     const H = this._screenH();
     if (H <= 3) return;
     const online = this.onlineUsers.size;
@@ -678,6 +694,8 @@ class TerminalUI {
     const text = '[' + time + '] ' + sender + ': ' + content;
     this.chatMessages.push({ text, color });
     if (this.chatMessages.length > 500) this.chatMessages = this.chatMessages.slice(-500);
+    // 好友请求视图模式：只入缓冲区，不重绘主界面（避免破坏视图）
+    if (this._uiMode === 'requests') return;
     this._drawChatArea();
     this._drawInputBar();
     this._setCursorToInput();
@@ -686,6 +704,8 @@ class TerminalUI {
   _appendSystemMsg(content) {
     this.chatMessages.push({ text: content, color: 'gray' });
     if (this.chatMessages.length > 500) this.chatMessages = this.chatMessages.slice(-500);
+    // 好友请求视图模式：只入缓冲区，不重绘主界面（避免破坏视图）
+    if (this._uiMode === 'requests') return;
     this._drawChatArea();
     this._drawInputBar();
     this._setCursorToInput();
@@ -694,6 +714,8 @@ class TerminalUI {
   _appendErrorMsg(content) {
     this.chatMessages.push({ text: content, color: 'red' });
     if (this.chatMessages.length > 500) this.chatMessages = this.chatMessages.slice(-500);
+    // 好友请求视图模式：只入缓冲区，不重绘主界面（避免破坏视图）
+    if (this._uiMode === 'requests') return;
     this._drawChatArea();
     this._drawInputBar();
     this._setCursorToInput();
@@ -701,8 +723,102 @@ class TerminalUI {
 
   // --- Key handling ---
 
+  // 好友请求详情视图：打开时拉取最新请求列表
+  async _showRequestsView() {
+    try {
+      const res = await this.client.getPendingRequests(this.currentUser.id);
+      this._reqList = Array.isArray(res) ? res : [];
+    } catch { this._reqList = []; }
+    this._reqIndex = 0;
+    this._uiMode = 'requests';
+    term.hideCursor(true);
+    this._renderRequestsView();
+  }
+
+  _renderRequestsView(errMsg) {
+    this._drawFull();
+    const W = this._screenW();
+    const H = this._screenH();
+    const cx = Math.max(0, Math.floor((W - 56) / 2));
+    const cy = Math.max(0, Math.floor((H - 14) / 2));
+    this._box(cx, cy, 56, 14);
+    this._put(cx + 2, cy + 1, ' 好友请求 (' + this._reqList.length + ')   [Y]接受 [N]拒绝 [ESC]返回', 'brightCyan');
+    this._put(cx + 2, cy + 2, '\u2500'.repeat(52), 'gray');
+
+    if (this._reqList.length === 0) {
+      this._put(cx + 2, cy + 4, ' 暂无好友请求，按 ESC 返回', 'gray');
+    } else {
+      for (let i = 0; i < Math.min(this._reqList.length, 9); i++) {
+        const r = this._reqList[i];
+        const y = cy + 3 + i;
+        const style = i === this._reqIndex ? 'brightWhite.bgBlue' : 'white';
+        this._put(cx + 2, y, '  #' + r.id + ' ' + r.username + ' (' + (r.ip || '') + ')', style);
+      }
+    }
+    this._put(cx + 2, cy + 13, errMsg ? '⚠ ' + errMsg : ' 上下键选择  Y接受  N拒绝  ESC返回', errMsg ? 'red' : 'gray');
+  }
+
+  // 请求视图按键：↑↓选择，Y接受，N拒绝，ESC返回
+  async _handleRequestsKey(name) {
+    if (name === 'UP') {
+      if (this._reqIndex > 0) { this._reqIndex--; this._renderRequestsView(); }
+      return;
+    }
+
+    if (name === 'DOWN') {
+      if (this._reqIndex < this._reqList.length - 1) { this._reqIndex++; this._renderRequestsView(); }
+      return;
+    }
+
+    if (name === 'Y' || name === 'y') {
+      const r = this._reqList[this._reqIndex];
+      if (!r) return;
+      await this._doAcceptFriend(r.id);
+      await this._refreshReqList();
+      return;
+    }
+
+    if (name === 'N' || name === 'n') {
+      const r = this._reqList[this._reqIndex];
+      if (!r) return;
+      const result = await this.client.rejectFriend(this.currentUser.id, r.id);
+      if (result.error) {
+        this._renderRequestsView('拒绝失败: ' + result.error);
+      } else {
+        await this._refreshReqList();
+      }
+      return;
+    }
+
+    if (name === 'ESCAPE') {
+      this._uiMode = 'select';
+      this._drawFull();
+      this._drawLayout();
+      term.hideCursor(true);
+      return;
+    }
+  }
+
+  // 请求处理后刷新列表与好友
+  async _refreshReqList() {
+    try {
+      const res = await this.client.getPendingRequests(this.currentUser.id);
+      this._reqList = Array.isArray(res) ? res : [];
+    } catch { this._reqList = []; }
+    if (this._reqIndex >= this._reqList.length) this._reqIndex = Math.max(0, this._reqList.length - 1);
+    this._refreshPendingCount();
+    try { this.friends = await this.client.getFriends(this.currentUser.id); } catch {}
+    this._renderRequestsView();
+  }
+
   // 选择模式按键：←→ 切换标签，Enter 确认后 ↑↓ 列表导航，Enter 进入聊天
   _handleSelectKey(name) {
+    // R: 打开好友请求详情视图（顶部横幅有标注）
+    if (name === 'R' || name === 'r') {
+      this._showRequestsView();
+      return;
+    }
+
     if (name === 'LEFT' || name === 'RIGHT' || name === 'TAB') {
       this.currentTab = this.currentTab === 'friends' ? 'groups' : 'friends';
       this.contactIndex = 0;
@@ -824,6 +940,12 @@ class TerminalUI {
       // ESC: 退出命令模式 / 退出当前对话 / 逐级返回
       if (name === 'ESCAPE') {
         this._doEsc();
+        return;
+      }
+
+      // 好友请求视图：↑↓选择  Y接受 N拒绝  ESC返回
+      if (this._uiMode === 'requests') {
+        this._handleRequestsKey(name);
         return;
       }
 
@@ -1519,6 +1641,11 @@ class TerminalUI {
     this.client.on('friend_request', () => {
       if (!this._inMainScreen) return;
       this.pendingRequests++;
+      // 已在请求视图：刷新列表并重绘视图
+      if (this._uiMode === 'requests') {
+        this._showRequestsView();
+        return;
+      }
       this._drawStatusBar();
       this._appendSystemMsg('[收到好友请求] 输入 /requests 查看, /accept <ID> 接受');
     });

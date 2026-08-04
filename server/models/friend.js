@@ -30,6 +30,18 @@ class FriendModel {
     return { userId, friendId, status: 'accepted' };
   }
 
+  // 拒绝好友请求（操作者为被请求方，删除 pending 行）
+  static rejectRequest(userId, friendId) {
+    const result = getDb()
+      .prepare("DELETE FROM friends WHERE user_id = ? AND friend_id = ? AND status = 'pending'")
+      .run(friendId, userId);
+    if (result.changes > 0) {
+      logger.info(`好友请求已拒绝: user=${userId} friend=${friendId}`);
+      return true;
+    }
+    return false;
+  }
+
   static getFriends(userId) {
     const rows = getDb()
       .prepare(

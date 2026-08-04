@@ -1,6 +1,6 @@
 {
   "name": "localchat-portable",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "LocalChat 命令行便携版 — 仅好友对话与添加好友",
   "main": "index.js",
   "bin": {

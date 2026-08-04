@@ -54,6 +54,27 @@ router.post('/accept', (req, res) => {
   }
 });
 
+router.post('/reject', (req, res) => {
+  try {
+    const { userId, friendId } = req.body;
+    if (!userId || !friendId) {
+      return res.status(400).json({ error: '缺少参数' });
+    }
+
+    const ok = FriendModel.rejectRequest(userId, friendId);
+    if (!ok) {
+      return res.status(404).json({ error: '未找到好友请求' });
+    }
+
+    // 通知请求方：请求已被拒绝
+    notifyRequestHandled(friendId, userId, 'rejected');
+    res.json({ success: true });
+  } catch (err) {
+    logger.error(`拒绝好友请求失败: ${err.message}`);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 router.get('/', (req, res) => {
   try {
     const userId = parseInt(req.query.userId);
