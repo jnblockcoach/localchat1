@@ -1,0 +1,112 @@
+[2026-08-04 09:50:01] [INFO] 正在初始化数据库...
+[2026-08-04 09:50:01] [INFO] 数据库文件: /home/jn/python/1.6.1/data/chat.db
+[2026-08-04 09:50:01] [INFO] 数据库 PRAGMA 配置完成
+[2026-08-04 09:50:01] [INFO] 数据库表结构初始化完成
+[2026-08-04 09:50:01] [INFO] 数据库初始化完成
+[2026-08-04 09:50:01] [INFO] ========================================
+[2026-08-04 09:50:01] [INFO]   LocalChat 已启动
+[2026-08-04 09:50:01] [INFO] ========================================
+[2026-08-04 09:50:01] [INFO]   本机访问: http://127.0.0.1:3000
+[2026-08-04 09:50:01] [INFO]   局域网访问: http://192.168.43.4:3000
+[2026-08-04 09:50:01] [INFO] ========================================
+[2026-08-04 09:50:12] [INFO] WS 新连接: 127.0.0.1
+[2026-08-04 09:50:12] [INFO] GET /api/users/by-ip 200 9ms
+[2026-08-04 09:50:18] [INFO] 注册请求: ip=127.0.0.1 username=tst
+[2026-08-04 09:50:18] [INFO] 用户注册: id=1 username=tst ip=127.0.0.1
+[2026-08-04 09:50:18] [INFO] POST /api/users/register 200 3ms
+[2026-08-04 09:50:18] [INFO] WS 127.0.0.1 -> auth (userId=1)
+[2026-08-04 09:50:18] [INFO] WS 认证成功: userId=1 username=tst ip=127.0.0.1
+[2026-08-04 09:50:18] [INFO] WS 广播上线: userId=1
+[2026-08-04 09:50:18] [INFO] GET /api/friends?userId=1 200 2ms
+[2026-08-04 09:50:18] [INFO] GET /api/groups?userId=1 200 1ms
+[2026-08-04 09:50:20] [INFO] GET /api/friends/pending?userId=1 200 4ms
+[2026-08-04 09:50:34] [INFO] WS 断开: userId=1 (tst)
+[2026-08-04 09:50:37] [INFO] WS 新连接: 127.0.0.1
+[2026-08-04 09:50:37] [INFO] GET /api/users/by-ip 200 1ms
+[2026-08-04 09:50:40] [INFO] 注册请求: ip=127.0.0.1 username=tst2
+[2026-08-04 09:50:40] [INFO] 用户注册: id=2 username=tst2 ip=127.0.0.1
+[2026-08-04 09:50:40] [INFO] POST /api/users/register 200 3ms
+[2026-08-04 09:50:40] [INFO] WS 127.0.0.1 -> auth (userId=2)
+[2026-08-04 09:50:40] [INFO] WS 认证成功: userId=2 username=tst2 ip=127.0.0.1
+[2026-08-04 09:50:40] [INFO] WS 广播上线: userId=2
+[2026-08-04 09:50:40] [INFO] GET /api/friends?userId=2 200 2ms
+[2026-08-04 09:50:40] [INFO] GET /api/groups?userId=2 200 1ms
+[2026-08-04 09:50:42] [INFO] GET /api/friends/pending?userId=2 200 3ms
+[2026-08-04 09:50:54] [INFO] GET /api/messages/private/2/1?limit=50&userId=2 200 4ms
+[2026-08-04 09:51:07] [INFO] 好友请求: from=2 to=1 status=pending
+[2026-08-04 09:51:07] [INFO] POST /api/friends/add 200 5ms
+[2026-08-04 09:51:10] [INFO] WS 断开: userId=2 (tst2)
+[2026-08-04 09:51:14] [INFO] WS 新连接: 127.0.0.1
+[2026-08-04 09:51:14] [INFO] GET /api/users/by-ip 200 2ms
+[2026-08-04 09:51:16] [INFO] 用户登录: id=1 username=tst
+[2026-08-04 09:51:16] [INFO] POST /api/users/login 200 1ms
+[2026-08-04 09:51:16] [INFO] WS 127.0.0.1 -> auth (userId=1)
+[2026-08-04 09:51:16] [INFO] WS 认证成功: userId=1 username=tst ip=127.0.0.1
+[2026-08-04 09:51:16] [INFO] WS 广播上线: userId=1
+[2026-08-04 09:51:17] [INFO] GET /api/friends?userId=1 200 1ms
+[2026-08-04 09:51:17] [INFO] GET /api/groups?userId=1 200 1ms
+[2026-08-04 09:51:17] [INFO] GET /api/friends/pending?userId=1 200 1ms
+[2026-08-04 09:51:35] [INFO] WS 断开: userId=1 (tst)
+[2026-08-04 09:51:37] [INFO] WS 新连接: 127.0.0.1
+[2026-08-04 09:51:37] [INFO] GET /api/users/by-ip 200 1ms
+[2026-08-04 09:51:38] [INFO] 用户登录: id=1 username=tst
+[2026-08-04 09:51:38] [INFO] POST /api/users/login 200 1ms
+[2026-08-04 09:51:38] [INFO] WS 127.0.0.1 -> auth (userId=1)
+[2026-08-04 09:51:38] [INFO] WS 认证成功: userId=1 username=tst ip=127.0.0.1
+[2026-08-04 09:51:38] [INFO] WS 广播上线: userId=1
+[2026-08-04 09:51:39] [INFO] GET /api/friends?userId=1 200 2ms
+[2026-08-04 09:51:39] [INFO] GET /api/groups?userId=1 200 2ms
+[2026-08-04 09:51:39] [INFO] GET /api/friends/pending?userId=1 200 1ms
+[2026-08-04 09:51:55] [INFO] GET /api/friends/pending?userId=1 200 1ms
+[2026-08-04 09:51:57] [INFO] 好友请求已接受: user=1 friend=2
+[2026-08-04 09:51:57] [INFO] POST /api/friends/accept 200 13ms
+[2026-08-04 09:51:57] [INFO] GET /api/friends?userId=1 200 2ms
+[2026-08-04 09:51:57] [INFO] GET /api/friends?userId=1 200 2ms
+[2026-08-04 09:51:57] [INFO] GET /api/friends/pending?userId=1 200 1ms
+[2026-08-04 09:51:57] [INFO] GET /api/friends/pending?userId=1 200 0ms
+[2026-08-04 09:51:57] [INFO] GET /api/friends/pending?userId=1 200 0ms
+[2026-08-04 09:51:57] [INFO] GET /api/friends/pending?userId=1 200 2ms
+[2026-08-04 09:51:57] [INFO] GET /api/friends?userId=1 200 2ms
+[2026-08-04 09:52:02] [INFO] WS 断开: userId=1 (tst)
+[2026-08-04 09:52:04] [INFO] WS 新连接: 127.0.0.1
+[2026-08-04 09:52:04] [INFO] GET /api/users/by-ip 200 1ms
+[2026-08-04 09:53:34] [INFO] 正在初始化数据库...
+[2026-08-04 09:53:34] [INFO] 数据库文件: /home/jn/python/1.6.1/data/chat.db
+[2026-08-04 09:53:34] [INFO] 数据库 PRAGMA 配置完成
+[2026-08-04 09:53:34] [INFO] 数据库表结构初始化完成
+[2026-08-04 09:53:34] [INFO] 数据库初始化完成
+[2026-08-04 09:53:34] [INFO] ========================================
+[2026-08-04 09:53:34] [INFO]   LocalChat 已启动
+[2026-08-04 09:53:34] [INFO] ========================================
+[2026-08-04 09:53:34] [INFO]   本机访问: http://127.0.0.1:3000
+[2026-08-04 09:53:34] [INFO]   局域网访问: http://192.168.43.4:3000
+[2026-08-04 09:53:34] [INFO] ========================================
+[2026-08-04 09:53:35] [INFO] WS 新连接: 127.0.0.1
+[2026-08-04 09:53:39] [INFO] 用户登录: id=1 username=tst
+[2026-08-04 09:53:39] [INFO] POST /api/users/login 200 5ms
+[2026-08-04 09:53:39] [INFO] WS 127.0.0.1 -> auth (userId=1)
+[2026-08-04 09:53:39] [INFO] WS 认证成功: userId=1 username=tst ip=127.0.0.1
+[2026-08-04 09:53:39] [INFO] WS 广播上线: userId=1
+[2026-08-04 09:53:40] [INFO] GET /api/friends?userId=1 200 3ms
+[2026-08-04 09:53:40] [INFO] GET /api/groups?userId=1 200 3ms
+[2026-08-04 09:53:40] [INFO] GET /api/friends/pending?userId=1 200 2ms
+[2026-08-04 09:53:44] [INFO] GET /api/messages/private/1/2?limit=50&userId=1 200 7ms
+[2026-08-04 09:53:46] [INFO] WS 127.0.0.1 -> private_msg
+[2026-08-04 09:53:46] [INFO] 消息已保存: id=1 type=private sender=1 to=2
+[2026-08-04 09:53:46] [INFO] WS 私聊消息: from=1 to=2 msgId=1
+[2026-08-04 09:54:43] [INFO] GET /api/friends/pending?userId=1 200 3ms
+[2026-08-04 09:56:35] [INFO] 正在初始化数据库...
+[2026-08-04 09:56:35] [INFO] 数据库文件: /home/jn/python/1.6.1/data/chat.db
+[2026-08-04 09:56:35] [INFO] 数据库 PRAGMA 配置完成
+[2026-08-04 09:56:35] [INFO] 数据库表结构初始化完成
+[2026-08-04 09:56:35] [INFO] 数据库初始化完成
+[2026-08-04 09:56:35] [INFO] ========================================
+[2026-08-04 09:56:35] [INFO]   LocalChat 已启动
+[2026-08-04 09:56:35] [INFO] ========================================
+[2026-08-04 09:56:35] [INFO]   本机访问: http://127.0.0.1:3000
+[2026-08-04 09:56:35] [INFO]   局域网访问: http://192.168.43.4:3000
+[2026-08-04 09:56:35] [INFO] ========================================
+[2026-08-04 09:56:36] [INFO] WS 新连接: 127.0.0.1
+[2026-08-04 09:56:36] [INFO] WS 127.0.0.1 -> auth (userId=1)
+[2026-08-04 09:56:36] [INFO] WS 认证成功: userId=1 username=tst ip=127.0.0.1
+[2026-08-04 09:56:36] [INFO] WS 广播上线: userId=1
