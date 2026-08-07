@@ -24,6 +24,8 @@ function initDatabase() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ip TEXT NOT NULL,
       username TEXT NOT NULL,
+      is_ai INTEGER DEFAULT 0,
+      display_id TEXT,
       created_at DATETIME DEFAULT (datetime('now'))
     );
 
@@ -117,6 +119,14 @@ function initDatabase() {
     );
 
     CREATE INDEX IF NOT EXISTS idx_group_mutes_user ON group_mutes(user_id);
+
+    CREATE TABLE IF NOT EXISTS ai_peers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ip TEXT NOT NULL UNIQUE,
+      status TEXT CHECK(status IN ('pending','accepted')) DEFAULT 'pending',
+      created_at DATETIME DEFAULT (datetime('now')),
+      accepted_at DATETIME
+    );
   `);
 
   try { db.exec('ALTER TABLE messages ADD COLUMN file_id INTEGER REFERENCES files(id)'); } catch {}
@@ -124,6 +134,14 @@ function initDatabase() {
   try { db.exec('ALTER TABLE groups ADD COLUMN announcement TEXT DEFAULT \'\''); } catch {}
 
   try { db.exec('ALTER TABLE group_members ADD COLUMN role TEXT CHECK(role IN (\'member\',\'admin\')) DEFAULT \'member\''); } catch {}
+
+  try { db.exec("ALTER TABLE users ADD COLUMN is_ai INTEGER DEFAULT 0"); } catch {}
+  try { db.exec('ALTER TABLE users ADD COLUMN display_id TEXT'); } catch {}
+
+  // AI 账号全局唯一（数据库级约束，防止并发/异常路径重复注册）
+  try {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_ai_unique ON users(is_ai) WHERE is_ai = 1');
+  } catch {}
 
   migrateUsersTable();
 

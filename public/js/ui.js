@@ -425,6 +425,8 @@ window.UI = {
 
   showFriendRequests(requests) {
     const body = this.getEl('friend-requests-body');
+    // 异步加载 OpenClaw 互联请求（与好友请求同等级展示）
+    this.loadAiPeerRequests(body);
     if (!requests || requests.length === 0) {
       body.innerHTML = '<div class="no-results">暂无好友请求</div>';
     } else {
@@ -443,6 +445,35 @@ window.UI = {
         .join('');
     }
     this.show('friend-requests-modal');
+  },
+
+  // 在好友请求弹窗中展示 OpenClaw 互联请求
+  async loadAiPeerRequests(body) {
+    let peers = [];
+    try {
+      const r = await API.getAiPeers();
+      peers = (r && r.peers) || [];
+    } catch {}
+    const pending = peers.filter((p) => p.status === 'pending');
+    if (pending.length === 0) return;
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'border-top:1px solid rgba(255,255,255,0.1);margin-top:12px;padding-top:12px';
+    wrap.innerHTML = `<div style="font-weight:bold;margin-bottom:8px">📡 OpenClaw 互联请求</div>` + pending.map((p) => `
+      <div class="friend-request-item">
+        <div class="friend-request-info">
+          <div class="search-result-name">机器 ${this.escapeHtml(p.ip)} 请求互联 OpenClaw</div>
+          <div class="search-result-ip">同意后本服务器将使用该机器的 OpenClaw（无法拒绝，只能忽略）</div>
+        </div>
+        <button class="friend-request-action accept" data-peer-ip="${this.escapeHtml(p.ip)}">同意</button>
+      </div>`).join('');
+    body.appendChild(wrap);
+    wrap.querySelectorAll('[data-peer-ip]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const r = await API.acceptAiPeer(btn.dataset.peerIp, currentUser.id);
+        alert(r.error ? r.error : (r.message || '已同意互联'));
+        this.hide('friend-requests-modal');
+      });
+    });
   },
 
   showCreateGroupModal(friends) {

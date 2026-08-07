@@ -4,6 +4,7 @@ const FriendModel = require('./models/friend');
 const GroupModel = require('./models/group');
 const UserModel = require('./models/user');
 const BlockModel = require('./models/block');
+const { verifyAuthIp, normalizeIp } = require('./middleware/auth');
 const logger = require('./logger');
 
 const clients = new Map();
@@ -84,6 +85,12 @@ function handleAuth(ws, data, clientIp) {
 
   const user = UserModel.findById(uid);
   if (!user) return sendError(ws, '用户不存在');
+
+  // IP 身份验证：账号只能由注册 IP 或服务器本机连接
+  if (!verifyAuthIp(clientIp, user)) {
+    logger.warn(`WS 认证被拒（IP 不符）: userId=${uid} ip=${normalizeIp(clientIp)}`);
+    return sendError(ws, '身份验证失败：该账号不属于当前设备 IP');
+  }
 
   // 同账号多开：踢掉旧连接，避免在线状态与消息投递错乱
   const old = clients.get(uid);

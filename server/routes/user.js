@@ -1,6 +1,7 @@
 const express = require('express');
 const UserModel = require('../models/user');
 const { clients } = require('../websocket');
+const { requireOwnership } = require('../middleware/auth');
 const logger = require('../logger');
 
 const router = express.Router();
@@ -39,10 +40,16 @@ router.post('/login', (req, res) => {
     const { id } = req.body;
     if (!id) return res.status(400).json({ error: '缺少用户ID' });
 
-    const user = UserModel.findById(parseInt(id));
+    let user = null;
+    if (typeof id === 'string' && id.startsWith('openclaw-')) {
+      // AI 账号独立 ID 体系：openclaw-IP-序号
+      user = UserModel.findByDisplayId(id.trim());
+    } else {
+      user = UserModel.findById(parseInt(id));
+    }
     if (!user) return res.status(404).json({ error: '用户不存在' });
 
-    // 附带账号序号，供客户端显示 "IP-N"
+    // 附带账号序号，供客户端显示
     user.ip_index = UserModel.getAccountIndex(user.ip, user.id);
     logger.info(`用户登录: id=${user.id} username=${user.username}`);
     res.json({ user });
@@ -63,7 +70,7 @@ router.get('/by-ip', (req, res) => {
   }
 });
 
-router.put('/update', (req, res) => {
+router.put('/update', requireOwnership((req) => req.body.id), (req, res) => {
   try {
     const { id, username } = req.body;
     if (!id) return res.status(400).json({ error: '缺少用户ID' });

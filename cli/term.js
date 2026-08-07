@@ -22,8 +22,16 @@ class TerminalUI {
     this.pendingRequests = 0;
     this._reqList = [];
     this._reqIndex = 0;
-    this._uiMode = 'select';       // select=选择栏导航, input=命令/消息输入, requests=好友请求视图
+    this._uiMode = 'select';       // select=选择栏导航, input=命令/消息输入, requests=好友请求视图, ai=AI助理视图
     this._selectStage = 'tab';     // tab=标签选择, list=列表选择
+    this._aiStatus = null;
+    this._aiPeersPending = [];
+    this._gcFriends = [];
+    this._gcIndex = 0;
+    this._gcSelected = new Set();
+    this._wsFiles = [];
+    this._wsIndex = 0;
+    this._wsView = false;   // false=AI主视图, true=workspace列表, 'content'=workspace内容
     this._initCommands();
     this._setupWsHandlers();
   }
@@ -196,7 +204,8 @@ class TerminalUI {
       '3. 用昵称查找登录',
     ];
     for (const u of shownUsers) {
-      items.push('  登录 ' + u.username + ' (#' + u.id + ') [' + u.ip + '-' + (u.ip_index || '?') + ']');
+      const idLabel = u.is_ai ? (u.display_id || ('openclaw-' + u.ip + '-?')) : (u.ip + '-' + (u.ip_index || '?'));
+      items.push('  登录 ' + u.username + ' (#' + u.id + ') [' + idLabel + ']');
     }
     items.push('4. 扫描局域网服务器');
     items.push('5. 修改服务器地址');
@@ -489,7 +498,7 @@ class TerminalUI {
   }
 
   _drawHeader() {
-    if (this._uiMode === 'requests') return;
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') return;
     const W = this._screenW();
     this._eraseLine(0);
     const title = ' Chater';
@@ -508,7 +517,7 @@ class TerminalUI {
   }
 
   _drawSidebar() {
-    if (this._uiMode === 'requests') return;
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') return;
     const W = this._sidebarW();
     const H = this._screenH();
 
@@ -579,10 +588,12 @@ class TerminalUI {
       this._put(sideW + 1, y, ' '.repeat(Math.max(0, chatW - 1)));
     }
 
-    // 顶部横幅：有待处理好友请求时显示，并标注 [R] 操作
-    const startY = this.pendingRequests > 0 ? 3 : 2;
+    // 顶部横幅：常驻显示好友请求入口（N=0 灰色，N>0 黄色）
+    const startY = 3;
     if (this.pendingRequests > 0) {
       this._put(sideW + 2, 2, '📩 收到 ' + this.pendingRequests + ' 条好友请求  [R]查看详情', 'yellow');
+    } else {
+      this._put(sideW + 2, 2, '📩 好友请求: 0  [R]查看', 'gray');
     }
 
     if (this.currentChatType && this.currentChatId) {
@@ -611,7 +622,7 @@ class TerminalUI {
   }
 
   _drawInputBar() {
-    if (this._uiMode === 'requests') return;
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') return;
     const H = this._screenH();
     const W = this._screenW();
 
@@ -620,24 +631,22 @@ class TerminalUI {
     this._eraseLine(H - 1);
 
     if (this._uiMode === 'select') {
-      // 选择模式：提示当前操作而不是输入框
-      if (this._selectStage === 'tab') {
-        this._put(1, H - 1, '←→切换 好友/群聊   Enter 确认   Ctrl+E 输入命令', 'gray');
-      } else {
+      // 选择模式：仅提示按 H 查看快捷键
+      if (this._selectStage === 'list') {
         const items = this.currentTab === 'friends' ? this.friends : this.groups;
         if (items.length === 0) {
-          this._put(1, H - 1, (this.currentTab === 'friends' ? '暂无好友 ' : '暂无群聊 ') + '←→换标签   Ctrl+E 输入命令', 'yellow');
-        } else {
-          this._put(1, H - 1, '↑↓选择 ' + (this.currentTab === 'friends' ? '好友' : '群聊') + '   Enter 进入聊天   ←→改标签', 'gray');
+          this._put(1, H - 1, (this.currentTab === 'friends' ? '暂无好友 ' : '暂无群聊 ') + '按 H 查看快捷键', 'yellow');
+          return;
         }
       }
+      this._put(1, H - 1, '按 H 查看快捷键', 'gray');
     } else {
       this._put(1, H - 1, '> ' + this.inputBuffer, 'white');
     }
   }
 
   _drawStatusBar() {
-    if (this._uiMode === 'requests') return;
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') return;
     const H = this._screenH();
     if (H <= 3) return;
     const online = this.onlineUsers.size;
@@ -649,8 +658,8 @@ class TerminalUI {
       info += '  📩请求:' + this.pendingRequests;
     }
     info += this._uiMode === 'select'
-      ? '  [选择] ←→标签 ↑↓列表 Enter确认 Ctrl+E命令'
-      : '  [输入] ESC退出命令/聊天 Ctrl+C退出';
+      ? '  [选择] 按 H 查看快捷键'
+      : '  [输入] 按 H 查看快捷键';
     this._put(1, H - 3, info, this.pendingRequests > 0 ? 'yellow' : 'gray');
 
     // 绘制完成后把光标移回输入栏，避免停在状态栏文字后面
@@ -694,8 +703,8 @@ class TerminalUI {
     const text = '[' + time + '] ' + sender + ': ' + content;
     this.chatMessages.push({ text, color });
     if (this.chatMessages.length > 500) this.chatMessages = this.chatMessages.slice(-500);
-    // 好友请求视图模式：只入缓冲区，不重绘主界面（避免破坏视图）
-    if (this._uiMode === 'requests') return;
+    // 视图模式（好友请求/AI助理）：只入缓冲区，不重绘主界面（避免破坏视图）
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') return;
     this._drawChatArea();
     this._drawInputBar();
     this._setCursorToInput();
@@ -704,8 +713,8 @@ class TerminalUI {
   _appendSystemMsg(content) {
     this.chatMessages.push({ text: content, color: 'gray' });
     if (this.chatMessages.length > 500) this.chatMessages = this.chatMessages.slice(-500);
-    // 好友请求视图模式：只入缓冲区，不重绘主界面（避免破坏视图）
-    if (this._uiMode === 'requests') return;
+    // 视图模式（好友请求/AI助理）：只入缓冲区，不重绘主界面（避免破坏视图）
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') return;
     this._drawChatArea();
     this._drawInputBar();
     this._setCursorToInput();
@@ -714,8 +723,8 @@ class TerminalUI {
   _appendErrorMsg(content) {
     this.chatMessages.push({ text: content, color: 'red' });
     if (this.chatMessages.length > 500) this.chatMessages = this.chatMessages.slice(-500);
-    // 好友请求视图模式：只入缓冲区，不重绘主界面（避免破坏视图）
-    if (this._uiMode === 'requests') return;
+    // 视图模式（好友请求/AI助理）：只入缓冲区，不重绘主界面（避免破坏视图）
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') return;
     this._drawChatArea();
     this._drawInputBar();
     this._setCursorToInput();
@@ -729,6 +738,11 @@ class TerminalUI {
       const res = await this.client.getPendingRequests(this.currentUser.id);
       this._reqList = Array.isArray(res) ? res : [];
     } catch { this._reqList = []; }
+    // 加载 OpenClaw 互联请求（与好友请求同等级展示）
+    try {
+      const pres = await this.client.getAiPeers();
+      this._aiPeersPending = (pres && Array.isArray(pres.peers)) ? pres.peers.filter((p) => p.status === 'pending') : [];
+    } catch { this._aiPeersPending = []; }
     this._reqIndex = 0;
     this._uiMode = 'requests';
     term.hideCursor(true);
@@ -745,9 +759,22 @@ class TerminalUI {
     this._put(cx + 2, cy + 1, ' 好友请求 (' + this._reqList.length + ')   [Y]接受 [N]拒绝 [ESC]返回', 'brightCyan');
     this._put(cx + 2, cy + 2, '\u2500'.repeat(52), 'gray');
 
-    if (this._reqList.length === 0) {
-      this._put(cx + 2, cy + 4, ' 暂无好友请求，按 ESC 返回', 'gray');
+    const peers = this._aiPeersPending || [];
+    if (this._reqList.length === 0 && peers.length === 0) {
+      this._put(cx + 2, cy + 4, ' 暂无好友请求/互联请求，按 ESC 返回', 'gray');
     } else {
+      let py = cy + 3;
+      if (peers.length > 0) {
+        this._put(cx + 2, py, ' ── OpenClaw 互联请求 ──', 'brightCyan');
+        py++;
+        for (const p of peers) {
+          const style = 'white';
+          this._put(cx + 2, py, ' 📡 机器 ' + p.ip + ' 请求互联 OpenClaw', style);
+          py++;
+        }
+        this._put(cx + 2, py, '   Y 同意互联（无法拒绝，只能忽略）', 'gray');
+        py++;
+      }
       for (let i = 0; i < Math.min(this._reqList.length, 9); i++) {
         const r = this._reqList[i];
         const y = cy + 3 + i;
@@ -771,6 +798,15 @@ class TerminalUI {
     }
 
     if (name === 'Y' || name === 'y') {
+      // 无好友请求时，处理互联请求
+      if (this._reqList.length === 0 && this._aiPeersPending && this._aiPeersPending.length > 0) {
+        const peer = this._aiPeersPending[0];
+        const result = await this.client.acceptAiPeer(peer.ip, this.currentUser.id);
+        if (result.error) { this._renderRequestsView(result.error); return; }
+        await this._showRequestsView();
+        this._appendSystemMsg('✓ 已同意与 ' + peer.ip + ' 的 OpenClaw 互联');
+        return;
+      }
       const r = this._reqList[this._reqIndex];
       if (!r) return;
       await this._doAcceptFriend(r.id);
@@ -779,6 +815,7 @@ class TerminalUI {
     }
 
     if (name === 'N' || name === 'n') {
+      // 互联请求无法拒绝（只能不管）；N 仅用于拒绝普通好友请求
       const r = this._reqList[this._reqIndex];
       if (!r) return;
       const result = await this.client.rejectFriend(this.currentUser.id, r.id);
@@ -789,14 +826,311 @@ class TerminalUI {
       }
       return;
     }
+  }
 
-    if (name === 'ESCAPE') {
+  // AI 助理视图：查询本机 OpenClaw 与已注册的 AI 账号
+  async _showAiView() {
+    try {
+      const res = await this.client.getAiStatus(this.currentUser ? this.currentUser.id : null);
+      this._aiStatus = res;
+    } catch {
+      this._aiStatus = { openclaw: { running: false }, account: null };
+    }
+    this._uiMode = 'ai';
+    term.hideCursor(true);
+    this._renderAiView();
+  }
+
+  _renderAiView(errMsg) {
+    this._drawFull();
+    const W = this._screenW();
+    const H = this._screenH();
+    const cx = Math.max(0, Math.floor((W - 56) / 2));
+    const cy = Math.max(0, Math.floor((H - 14) / 2));
+    this._box(cx, cy, 56, 14);
+    this._put(cx + 2, cy + 1, ' AI 助理   [Enter]注册  [V]Workspace  [I]互联  [ESC]返回', 'brightCyan');
+    this._put(cx + 2, cy + 2, '\u2500'.repeat(52), 'gray');
+
+    const st = this._aiStatus || {};
+    const oc = st.openclaw || {};
+    const acc = st.account || null;
+
+    this._put(cx + 2, cy + 4, ' 本机 OpenClaw: ' + (oc.running ? '● 运行中' : '○ 未检测到'), oc.running ? 'green' : 'red');
+    if (acc) {
+      const idLabel = acc.display_id || ('openclaw-' + acc.ip + '-?');
+      this._put(cx + 2, cy + 5, ' 已注册 AI 助理: ' + acc.username + ' [' + idLabel + ']', 'yellow');
+    } else {
+      this._put(cx + 2, cy + 5, ' 未注册 AI 助理', 'gray');
+    }
+    if (oc.running && !acc) {
+      this._put(cx + 2, cy + 7, ' 按 Enter 注册（输入名称，注册后自动加为好友）', 'gray');
+    }
+    if (acc) {
+      this._put(cx + 2, cy + 7, ' V 查看Workspace   I 互联其他机器 OpenClaw', 'gray');
+    }
+    this._put(cx + 2, cy + 13, errMsg ? '⚠ ' + errMsg : ' 按 Enter 注册  V Workspace  I 互联  ESC 返回', errMsg ? 'red' : 'gray');
+  }
+
+  // Workspace 视图：文件列表 / 内容
+  _renderWsView(errMsg) {
+    this._drawFull();
+    const W = this._screenW();
+    const H = this._screenH();
+    const cx = Math.max(0, Math.floor((W - 56) / 2));
+    const cy = Math.max(0, Math.floor((H - 14) / 2));
+    this._box(cx, cy, 56, 14);
+    this._put(cx + 2, cy + 1, ' AI Workspace (本机)   ↑↓选择  Enter查看  B返回列表  ESC返回', 'brightCyan');
+    this._put(cx + 2, cy + 2, '\u2500'.repeat(52), 'gray');
+
+    if (this._wsView === 'content') {
+      const file = this._wsFiles[this._wsIndex];
+      const content = this._wsContent || '';
+      this._put(cx + 2, cy + 3, ' ' + (file ? file.name : '') + ':', 'white');
+      const lines = content.split('\n');
+      for (let i = 0; i < Math.min(lines.length, 9); i++) {
+        this._put(cx + 2, cy + 4 + i, ' ' + lines[i].slice(0, 52), 'gray');
+      }
+      if (lines.length > 9) this._put(cx + 2, cy + 13, ' … 共 ' + lines.length + ' 行', 'gray');
+    } else {
+      if (this._wsFiles.length === 0) {
+        this._put(cx + 2, cy + 4, ' Workspace 为空或不可读', 'gray');
+      } else {
+        for (let i = 0; i < Math.min(this._wsFiles.length, 9); i++) {
+          const f = this._wsFiles[i];
+          const y = cy + 3 + i;
+          const style = i === this._wsIndex ? 'brightWhite.bgBlue' : 'white';
+          this._put(cx + 2, y, ' ' + f.name + '  (' + (f.size / 1024).toFixed(1) + 'KB)', style);
+        }
+      }
+    }
+    this._put(cx + 2, cy + 13, errMsg ? '⚠ ' + errMsg : (this._wsView === 'content' ? ' B 返回列表  ESC 返回' : ' ↑↓选择  Enter 查看  ESC 返回'), errMsg ? 'red' : 'gray');
+  }
+
+  // 加载 workspace 文件列表
+  async _loadWsFiles() {
+    let errMsg;
+    try {
+      const res = await this.client.getAiWorkspace(null, this.currentUser ? this.currentUser.id : null);
+      this._wsFiles = (res && Array.isArray(res.files)) ? res.files : [];
+      this._wsIndex = 0;
+      if (res && res.error) errMsg = res.error;
+    } catch {
+      this._wsFiles = [];
+    }
+    this._wsView = 'list';
+    this._wsContent = '';
+    this._renderWsView(errMsg);
+  }
+
+  // Workspace 按键：↑↓选择，Enter 查看，B 返回列表，ESC 返回 AI 视图
+  async _handleWsKey(name) {
+    if (this._wsView === 'content') {
+      if (name === 'B' || name === 'b') {
+        this._wsView = 'list';
+        this._renderWsView();
+      }
+      return;
+    }
+    if (name === 'UP') {
+      if (this._wsIndex > 0) { this._wsIndex--; this._renderWsView(); }
+      return;
+    }
+    if (name === 'DOWN') {
+      if (this._wsIndex < this._wsFiles.length - 1) { this._wsIndex++; this._renderWsView(); }
+      return;
+    }
+    if (name === 'ENTER') {
+      const f = this._wsFiles[this._wsIndex];
+      if (!f) return;
+      try {
+        const res = await this.client.getAiWorkspace(f.name, this.currentUser ? this.currentUser.id : null);
+        if (res.error) { this._renderWsView(res.error); return; }
+        this._wsContent = res.content || '';
+        this._wsView = 'content';
+        this._renderWsView();
+      } catch {
+        this._renderWsView('读取失败');
+      }
+      return;
+    }
+  }
+
+  // AI 视图按键：Enter 注册流程，V 查看 Workspace，ESC 返回
+  async _handleAiKey(name) {
+    if (this._wsView) {
+      await this._handleWsKey(name);
+      return;
+    }
+    if (name === 'V' || name === 'v') {
+      const st = this._aiStatus || {};
+      if (!st.account) {
+        this._renderAiView('请先注册 AI 助理');
+        return;
+      }
+      await this._loadWsFiles();
+      return;
+    }
+    if (name === 'I' || name === 'i') {
+      // 机器互联：输入目标机器 IP
+      const W = this._screenW();
+      const H = this._screenH();
+      const cx = Math.max(0, Math.floor((W - 56) / 2));
+      const cy = Math.max(0, Math.floor((H - 14) / 2));
+      this._put(cx + 2, cy + 9, ' 输入目标机器 IP:', 'white');
+      const ip = await this._input({ x: cx + 20, y: cy + 9, width: 30, cancelable: true });
+      if (!ip || !ip.trim()) { this._renderAiView(); return; }
+      const res = await this.client.interconnectOpenClaw(ip.trim());
+      this._renderAiView(res.error ? res.error : (res.message || '请求已发送'));
+      return;
+    }
+    if (name === 'ENTER') {
+      const st = this._aiStatus || {};
+      const oc = st.openclaw || {};
+      if (!oc.running) {
+        this._renderAiView('未检测到本机 OpenClaw，请先启动 OpenClaw gateway');
+        return;
+      }
+      if (st.account) {
+        const idLabel = st.account.display_id || ('openclaw-' + st.account.ip + '-?');
+        this._renderAiView('AI 助理已注册：' + st.account.username + ' [' + idLabel + ']');
+        return;
+      }
+      const W = this._screenW();
+      const H = this._screenH();
+      const cx = Math.max(0, Math.floor((W - 56) / 2));
+      const cy = Math.max(0, Math.floor((H - 14) / 2));
+      this._put(cx + 2, cy + 9, ' 输入名称:', 'white');
+      const val = await this._input({ x: cx + 13, y: cy + 9, width: 36, cancelable: true });
+      if (!val || !val.trim()) { this._renderAiView(); return; }
+      const res = await this.client.registerAi(val.trim(), this.currentUser ? this.currentUser.id : null);
+      if (res.error) {
+        this._renderAiView('注册失败: ' + res.error);
+        return;
+      }
+      this._aiStatus = { openclaw: { running: true }, account: res.user };
+      const idLabel = res.user.display_id || ('openclaw-' + res.user.ip + '-?');
+      this._renderAiView('✓ AI 助理已注册：' + res.user.username + ' [' + idLabel + ']');
+      // 注册后自动加为好友，刷新列表
+      this._refreshFriendsList();
+      return;
+    }
+    // ESC 由 _doEsc 统一处理
+  }
+
+  // 创建群聊视图：列出好友，↑↓选择，Enter 选中/撤销，C 确认创建
+  async _showGroupCreateView() {
+    try {
+      const res = await this.client.getFriends(this.currentUser.id);
+      this._gcFriends = Array.isArray(res) ? res : [];
+    } catch { this._gcFriends = []; }
+    this._gcIndex = 0;
+    this._gcSelected = new Set();
+    this._uiMode = 'groupcreate';
+    term.hideCursor(true);
+    this._renderGroupCreateView();
+  }
+
+  _renderGroupCreateView(errMsg) {
+    this._drawFull();
+    const W = this._screenW();
+    const H = this._screenH();
+    const cx = Math.max(0, Math.floor((W - 56) / 2));
+    const cy = Math.max(0, Math.floor((H - 14) / 2));
+    this._box(cx, cy, 56, 14);
+    this._put(cx + 2, cy + 1, ' 创建群聊   ↑↓选择  Enter选中/撤销  C确认创建  ESC返回', 'brightCyan');
+    this._put(cx + 2, cy + 2, '\u2500'.repeat(52), 'gray');
+
+    if (this._gcFriends.length === 0) {
+      this._put(cx + 2, cy + 4, ' 暂无好友，请先添加好友', 'yellow');
+    } else {
+      for (let i = 0; i < Math.min(this._gcFriends.length, 8); i++) {
+        const f = this._gcFriends[i];
+        const y = cy + 3 + i;
+        const checked = this._gcSelected.has(Number(f.id)) ? '✓' : ' ';
+        const style = i === this._gcIndex ? 'brightWhite.bgBlue' : 'white';
+        this._put(cx + 2, y, ' [' + checked + '] ' + f.username + ' (#' + f.id + ')', style);
+      }
+      if (this._gcFriends.length > 8) this._put(cx + 2, cy + 11, ' … 共 ' + this._gcFriends.length + ' 位好友', 'gray');
+    }
+    const tip = ' 已选 ' + this._gcSelected.size + ' 人，按 C 创建群聊';
+    this._put(cx + 2, cy + 13, errMsg ? '⚠ ' + errMsg : tip, errMsg ? 'red' : 'gray');
+  }
+
+  async _handleGroupCreateKey(name) {
+    if (name === 'UP') {
+      if (this._gcIndex > 0) { this._gcIndex--; this._renderGroupCreateView(); }
+      return;
+    }
+    if (name === 'DOWN') {
+      if (this._gcIndex < this._gcFriends.length - 1) { this._gcIndex++; this._renderGroupCreateView(); }
+      return;
+    }
+    if (name === 'ENTER') {
+      const f = this._gcFriends[this._gcIndex];
+      if (!f) return;
+      const id = Number(f.id);
+      if (this._gcSelected.has(id)) this._gcSelected.delete(id);
+      else this._gcSelected.add(id);
+      this._renderGroupCreateView();
+      return;
+    }
+    if (name === 'C' || name === 'c') {
+      if (this._gcSelected.size === 0) {
+        this._renderGroupCreateView('请至少选中一位好友');
+        return;
+      }
+      // 输入群名
+      const W = this._screenW();
+      const H = this._screenH();
+      const cx = Math.max(0, Math.floor((W - 56) / 2));
+      const cy = Math.max(0, Math.floor((H - 14) / 2));
+      this._put(cx + 2, cy + 11, ' 输入群名称:', 'white');
+      const name = await this._input({ x: cx + 15, y: cy + 11, width: 36, cancelable: true });
+      if (!name || !name.trim()) { this._renderGroupCreateView(); return; }
+      const memberIds = Array.from(this._gcSelected);
+      const res = await this.client.createGroup(name.trim(), this.currentUser.id, memberIds);
+      if (res.error) {
+        this._renderGroupCreateView('创建失败: ' + res.error);
+        return;
+      }
       this._uiMode = 'select';
       this._drawFull();
       this._drawLayout();
-      term.hideCursor(true);
+      this._appendSystemMsg('✓ 群聊已创建: #' + res.group.id + ' ' + res.group.name + '（' + memberIds.length + ' 位成员）');
+      this._refreshFriendsList();
       return;
     }
+    // ESC 由 _doEsc 统一处理
+  }
+
+  // 快捷键列表视图
+  _showHelpView() {
+    this._uiMode = 'help';
+    this._drawFull();
+    const W = this._screenW();
+    const H = this._screenH();
+    const cx = Math.max(0, Math.floor((W - 56) / 2));
+    const cy = Math.max(0, Math.floor((H - 16) / 2));
+    this._box(cx, cy, 56, 16);
+    this._put(cx + 2, cy + 1, ' 快捷键列表   ESC 返回', 'brightCyan');
+    this._put(cx + 2, cy + 2, '\u2500'.repeat(52), 'gray');
+    const keys = [
+      '← →         切换 好友/群聊 标签',
+      '↑ ↓        列表中选择',
+      'Enter       确认 / 进入聊天 / 选中',
+      'Ctrl+E      输入命令',
+      'ESC         返回 / 退出',
+      'R           好友请求',
+      'W           AI 助理（注册/Workspace）',
+      'G           创建群聊',
+      'H           本快捷键列表',
+      'Ctrl+C      退出程序',
+    ];
+    for (let i = 0; i < keys.length; i++) {
+      this._put(cx + 2, cy + 3 + i, ' ' + keys[i], 'white');
+    }
+    this._put(cx + 2, cy + 14, ' 命令: /help 查看全部斜杠命令', 'gray');
+    term.hideCursor(true);
   }
 
   // 请求处理后刷新列表与好友
@@ -816,6 +1150,24 @@ class TerminalUI {
     // R: 打开好友请求详情视图（顶部横幅有标注）
     if (name === 'R' || name === 'r') {
       this._showRequestsView();
+      return;
+    }
+
+    // W: 打开 AI 助理注册视图
+    if (name === 'W' || name === 'w') {
+      this._showAiView();
+      return;
+    }
+
+    // G: 打开创建群聊视图
+    if (name === 'G' || name === 'g') {
+      this._showGroupCreateView();
+      return;
+    }
+
+    // H: 打开快捷键列表
+    if (name === 'H' || name === 'h') {
+      this._showHelpView();
       return;
     }
 
@@ -878,6 +1230,21 @@ class TerminalUI {
 
   // ESC 功能本体（普通 ESC 触发，或拆散序列判定失败后执行）
   _doEsc() {
+    if (this._uiMode === 'requests' || this._uiMode === 'ai' || this._uiMode === 'groupcreate' || this._uiMode === 'help') {
+      // AI 视图的 workspace 子视图：ESC 先回 AI 视图（L1）
+      if (this._uiMode === 'ai' && this._wsView) {
+        this._wsView = false;
+        this._renderAiView();
+        return;
+      }
+      // 其他视图：返回主界面并完整重绘（侧栏/聊天区/横幅）
+      this._uiMode = 'select';
+      this._drawFull();
+      this._drawLayout();
+      term.hideCursor(true);
+      return;
+    }
+
     if (this._uiMode === 'select') {
       // 选择模式：列表阶段返回标签阶段
       if (this._selectStage === 'list') {
@@ -918,6 +1285,8 @@ class TerminalUI {
   _enterInputMode() {
     if (this._uiMode === 'input') return;
     this._uiMode = 'input';
+    // 确保侧栏完整渲染（防御任何残留状态）
+    this._drawSidebar();
     this._drawStatusBar();
     this._drawInputBar();
     this._setCursorToInput();
@@ -931,9 +1300,9 @@ class TerminalUI {
     term.on('key', (name, matches, data) => {
       if (name === 'CTRL_C') { this._exit(); return; }
 
-      // Ctrl+E: 从选择模式进入命令/输入模式
+      // Ctrl+E: 从选择模式进入命令/输入模式（视图模式下忽略，避免界面冻结）
       if (name === 'CTRL_E') {
-        this._enterInputMode();
+        if (this._uiMode === 'select') this._enterInputMode();
         return;
       }
 
@@ -946,6 +1315,29 @@ class TerminalUI {
       // 好友请求视图：↑↓选择  Y接受 N拒绝  ESC返回
       if (this._uiMode === 'requests') {
         this._handleRequestsKey(name);
+        return;
+      }
+
+      // AI 助理视图：Enter 注册  ESC返回
+      if (this._uiMode === 'ai') {
+        this._handleAiKey(name);
+        return;
+      }
+
+      // 创建群聊视图：↑↓选择 Enter选中/撤销 C确认 ESC返回
+      if (this._uiMode === 'groupcreate') {
+        this._handleGroupCreateKey(name);
+        return;
+      }
+
+      // 快捷键列表视图
+      if (this._uiMode === 'help') {
+        if (name === 'ESCAPE' || name === 'H' || name === 'h') {
+          this._uiMode = 'select';
+          this._drawFull();
+          this._drawLayout();
+          term.hideCursor(true);
+        }
         return;
       }
 
@@ -1252,6 +1644,10 @@ class TerminalUI {
           this._appendSystemMsg('用法: /transfer <群ID> <用户ID>'); break;
         }
         await this._doTransferAdmin(parseInt(parts[1]), parseInt(parts[2]));
+        break;
+
+      case 'ai':
+        await this._showAiView();
         break;
 
       case 'info':
@@ -1636,6 +2032,23 @@ class TerminalUI {
       if (!this._inMainScreen) return;
       this._drawSidebar();
       this._drawStatusBar();
+    });
+
+    // OpenClaw 机器互联请求（实时提示，与好友请求同等级）
+    this.client.on('openclaw_request', (data) => {
+      if (!this._inMainScreen) return;
+      const fromIp = (data && data.fromIp) || '';
+      this._appendSystemMsg('📡 ' + fromIp + ' 请求互联 OpenClaw，按 R 查看并处理');
+      if (this._uiMode === 'requests') this._showRequestsView();
+    });
+
+    this.client.on('openclaw_request_handled', (data) => {
+      if (!this._inMainScreen) return;
+      const targetIp = (data && data.targetIp) || '';
+      const st = (data && data.status) || '';
+      if (st === 'accepted') {
+        this._appendSystemMsg('✓ 已确认与 ' + targetIp + ' 的 OpenClaw 互联（重启 gateway 后生效）');
+      }
     });
 
     this.client.on('friend_request', () => {

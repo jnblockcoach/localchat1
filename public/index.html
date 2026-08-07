@@ -69,6 +69,7 @@
         <div class="sidebar-list" id="sidebar-list"></div>
 
         <div class="sidebar-footer">
+          <button id="ai-setup-btn" title="注册 AI 助理（需本机运行 OpenClaw）">🤖 AI助理</button>
           <button id="online-hosts-btn">在线主机</button>
           <button id="add-friend-btn">添加好友</button>
           <button id="create-group-btn">创建群聊</button>
@@ -228,6 +229,29 @@
           <button class="modal-close" data-close="transfer-admin-modal">&times;</button>
         </div>
         <div class="modal-body" id="transfer-admin-body"></div>
+      </div>
+    </div>
+
+    <div id="ai-modal" class="modal-overlay hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>AI 助理</h3>
+          <button class="modal-close" data-close="ai-modal">&times;</button>
+        </div>
+        <div class="modal-body" id="ai-modal-body"></div>
+      </div>
+    </div>
+
+    <div id="workspace-modal" class="modal-overlay hidden">
+      <div class="modal modal-wide">
+        <div class="modal-header">
+          <h3>AI Workspace</h3>
+          <button class="modal-close" data-close="workspace-modal">&times;</button>
+        </div>
+        <div class="modal-body" style="display:flex;gap:12px">
+          <div id="workspace-file-list" style="min-width:180px;max-height:400px;overflow-y:auto"></div>
+          <pre id="workspace-file-content" style="flex:1;margin:0;padding:10px;background:rgba(0,0,0,0.3);border-radius:6px;max-height:400px;overflow:auto;white-space:pre-wrap;font-size:12px"></pre>
+        </div>
       </div>
     </div>
 

@@ -6,6 +6,7 @@ const multer = require('multer');
 const FileModel = require('../models/file');
 const GroupModel = require('../models/group');
 const { getDb } = require('../db');
+const { requireOwnership } = require('../middleware/auth');
 const logger = require('../logger');
 
 const router = express.Router();
@@ -38,7 +39,7 @@ const upload = multer({
   },
 });
 
-router.post('/upload', (req, res) => {
+router.post('/upload', requireOwnership((req) => req.body.uploaderId), (req, res) => {
   upload.single('file')(req, res, (err) => {
     if (err) {
       logger.error(`文件上传失败: ${err.message}`);

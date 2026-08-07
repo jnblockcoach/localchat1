@@ -165,7 +165,10 @@ class PortableChat {
       } catch {}
       if (ipUsers.length > 0) {
         lines.push('3. 本机已有账号:');
-        ipUsers.forEach((u) => lines.push(`     #${u.id} ${u.username} (${u.ip}-${u.ip_index || '?'})`));
+        ipUsers.forEach((u) => {
+          const idLabel = u.is_ai ? (u.display_id || ('openclaw-' + u.ip + '-?')) : (u.ip + '-' + (u.ip_index || '?'));
+          lines.push(`     #${u.id} ${u.username} (${idLabel})`);
+        });
       }
       lines.push('0. 退出');
       this._printLines(lines);
@@ -268,13 +271,28 @@ class PortableChat {
       const res = await this.client.getPendingRequests(this.user.id);
       requests = Array.isArray(res) ? res : [];
     } catch {}
-    if (requests.length === 0) {
-      this._print('暂无好友请求');
-      return;
+    const lines = [];
+    if (requests.length > 0) {
+      lines.push(`--- 好友请求 (${requests.length}) ---`);
+      for (const r of requests) {
+        lines.push(`  #${r.id} ${r.username} (${r.ip})    输入 /accept ${r.id} 接受`);
+      }
     }
-    const lines = [`--- 好友请求 (${requests.length}) ---`];
-    for (const r of requests) {
-      lines.push(`  #${r.id} ${r.username} (${r.ip})    输入 /accept ${r.id} 接受`);
+    // 显示 OpenClaw 互联请求（M5：三端同等级展示）
+    try {
+      const pres = await this.client.getAiPeers();
+      const peers = (pres && pres.peers) || [];
+      const pending = peers.filter((p) => p.status === 'pending');
+      if (pending.length > 0) {
+        lines.push(`--- OpenClaw 互联请求 (${pending.length}) ---`);
+        for (const p of pending) {
+          lines.push(`  📡 机器 ${p.ip} 请求互联 OpenClaw    输入 /interconnect-accept ${p.ip} 同意（无法拒绝）`);
+        }
+      }
+    } catch {}
+    if (lines.length === 0) {
+      this._print('暂无好友请求/互联请求');
+      return;
     }
     this._printLines(lines);
   }
@@ -306,6 +324,74 @@ class PortableChat {
     }
   }
 
+  // AI 助理注册：检测本机 OpenClaw → 输入名称 → 注册并自动加为好友
+  async _aiSetup() {
+    let status = null;
+    try {
+      status = await this.client.getAiStatus(this.user ? this.user.id : null);
+    } catch {
+      this._print('无法连接服务器');
+      return;
+    }
+    const oc = (status && status.openclaw) || {};
+    if (!oc.running) {
+      this._print('未检测到本机运行的 OpenClaw（请先启动 OpenClaw gateway）');
+      return;
+    }
+    if (status.account) {
+      this._print(`AI 助理已注册：${status.account.username}（${status.account.display_id || ('openclaw-' + status.account.ip + '-?')}）`);
+      return;
+    }
+    const name = (await this.ask('检测到本机 OpenClaw，输入 AI 助理名称: ')).trim();
+    if (!name) { this._print('名称不能为空'); return; }
+    const res = await this.client.registerAi(name, this.user ? this.user.id : null);
+    if (res.error) { this._print('注册失败: ' + res.error); return; }
+    this._print(`✓ AI 助理已注册：${res.user.username}（${res.user.display_id || ('openclaw-' + res.user.ip + '-?')}），已自动加为好友`);
+  }
+
+  // 查看 AI Workspace：/workspace [文件名]
+  async _aiWorkspace(file) {
+    try {
+      const res = await this.client.getAiWorkspace(file, this.user ? this.user.id : null);
+      if (res.error) { this._print('读取失败: ' + res.error); return; }
+      if (!file) {
+        if (res.files.length === 0) { this._print('Workspace 为空'); return; }
+        const lines = ['--- AI Workspace 文件 ---'];
+        for (const f of res.files) lines.push(`  ${f.name} (${(f.size / 1024).toFixed(1)}KB)`);
+        lines.push('查看内容: /workspace <文件名>');
+        this._printLines(lines);
+        return;
+      }
+      this._print(`--- ${res.name} ---`);
+      this._print(res.content);
+    } catch {
+      this._print('读取失败');
+    }
+  }
+
+  // 机器互联 OpenClaw：/interconnect <目标IP>；无参数时显示当前互联状态
+  async _aiInterconnect(ip) {
+    if (!ip) {
+      try {
+        const r = await this.client.getAiPeers();
+        const peers = (r && r.peers) || [];
+        if (peers.length === 0) { this._print('暂无互联（/interconnect <目标IP> 发起请求）'); return; }
+        const lines = ['--- OpenClaw 互联 ---'];
+        for (const p of peers) lines.push(`  ${p.ip} ${p.status === 'accepted' ? '● 已互联' : '○ 等待对方确认'}`);
+        this._printLines(lines);
+        return;
+      } catch { this._print('查询失败'); return; }
+    }
+    const res = await this.client.interconnectOpenClaw(ip);
+    this._print(res.error ? '发起失败: ' + res.error : (res.message || '请求已发送'));
+  }
+
+  // 同意 OpenClaw 互联（对方无法拒绝，只能同意或忽略）
+  async _aiInterconnectAccept(ip) {
+    const res = await this.client.acceptAiPeer(ip, this.user ? this.user.id : null);
+    this._print(res.error ? '操作失败: ' + res.error : (res.message || '已同意互联'));
+  }
+
   async _handleCommand(cmd) {
     const parts = cmd.slice(1).split(/\s+/);
     const name = parts[0].toLowerCase();
@@ -335,6 +421,19 @@ class PortableChat {
       case 'back':
         this.currentFriendId = null;
         this._print('已退出对话');
+        break;
+      case 'ai':
+        await this._aiSetup();
+        break;
+      case 'workspace':
+        await this._aiWorkspace(parts.slice(1).join(' ') || null);
+        break;
+      case 'interconnect':
+        await this._aiInterconnect(parts.slice(1).join(' ') || null);
+        break;
+      case 'interconnect-accept':
+        if (!parts[1]) { this._print('用法: /interconnect-accept <目标IP>'); break; }
+        await this._aiInterconnectAccept(parts[1]);
         break;
       case 'quit':
       case 'exit':
@@ -421,6 +520,13 @@ class PortableChat {
     this.client.on('online_users', (data) => {
       if (!this.user) return;
       this.onlineUsers = new Set(data.userIds.map(Number));
+    });
+
+    // OpenClaw 互联请求实时提示
+    this.client.on('openclaw_request', (data) => {
+      if (!this.user) return;
+      const fromIp = (data && data.fromIp) || '';
+      this._print(`📡 ${fromIp} 请求互联 OpenClaw：/requests 查看并同意`);
     });
 
     this.client.on('friend_request', (data) => {

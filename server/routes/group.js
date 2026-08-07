@@ -1,5 +1,6 @@
 const express = require('express');
 const GroupModel = require('../models/group');
+const { requireOwnership } = require('../middleware/auth');
 const logger = require('../logger');
 
 const router = express.Router();
@@ -7,7 +8,7 @@ const router = express.Router();
 const NAME_MAX = 30;
 const ANNOUNCEMENT_MAX = 500;
 
-router.post('/create', (req, res) => {
+router.post('/create', requireOwnership((req) => req.body.creatorId), (req, res) => {
   try {
     const { name, creatorId, memberIds } = req.body;
     if (!name || !name.trim()) {
@@ -29,7 +30,7 @@ router.post('/create', (req, res) => {
   }
 });
 
-router.post('/add-member', (req, res) => {
+router.post('/add-member', requireOwnership((req) => req.body.opUserId), (req, res) => {
   try {
     const { groupId, userId, opUserId } = req.body;
     if (!groupId || !userId || !opUserId) {
@@ -47,7 +48,7 @@ router.post('/add-member', (req, res) => {
   }
 });
 
-router.post('/remove-member', (req, res) => {
+router.post('/remove-member', requireOwnership((req) => req.body.opUserId), (req, res) => {
   try {
     const { groupId, userId, opUserId } = req.body;
     if (!groupId || !userId || !opUserId) {
@@ -128,7 +129,7 @@ router.delete('/:id', (req, res) => {
   }
 });
 
-router.post('/announcement', (req, res) => {
+router.post('/announcement', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { groupId, userId, announcement } = req.body;
     if (!groupId || !userId) return res.status(400).json({ error: '缺少参数' });
@@ -145,7 +146,7 @@ router.post('/announcement', (req, res) => {
   }
 });
 
-router.post('/transfer-admin', (req, res) => {
+router.post('/transfer-admin', requireOwnership((req) => req.body.fromUserId), (req, res) => {
   try {
     const { groupId, fromUserId, toUserId } = req.body;
     if (!groupId || !fromUserId || !toUserId) return res.status(400).json({ error: '缺少参数' });
@@ -159,7 +160,7 @@ router.post('/transfer-admin', (req, res) => {
   }
 });
 
-router.post('/toggle-mute', (req, res) => {
+router.post('/toggle-mute', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { userId, groupId } = req.body;
     if (!userId || !groupId) return res.status(400).json({ error: '缺少参数' });

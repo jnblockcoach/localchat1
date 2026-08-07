@@ -13,6 +13,7 @@ const messageRoutes = require('./routes/message');
 const blockRoutes = require('./routes/block');
 const fileRoutes = require('./routes/file');
 const cliRoutes = require('./routes/cli');
+const aiRoutes = require('./routes/ai');
 
 const PORT = 3000;
 
@@ -32,6 +33,7 @@ app.use('/api/messages', messageRoutes);
 app.use('/api/block', blockRoutes);
 app.use('/api/files', fileRoutes);
 app.use('/cli', cliRoutes);
+app.use('/api/ai', aiRoutes);
 
 const server = http.createServer(app);
 

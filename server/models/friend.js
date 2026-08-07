@@ -101,6 +101,17 @@ class FriendModel {
       )
       .run(userId, friendId, friendId, userId);
   }
+
+  // 直接建立双向好友关系（注册 AI 助理时自动与当前用户成为好友）
+  static autoFriend(userId, friendId) {
+    getDb()
+      .prepare("INSERT OR IGNORE INTO friends (user_id, friend_id, status) VALUES (?, ?, 'accepted')")
+      .run(userId, friendId);
+    getDb()
+      .prepare("INSERT OR IGNORE INTO friends (user_id, friend_id, status) VALUES (?, ?, 'accepted')")
+      .run(friendId, userId);
+    logger.info(`自动好友: ${userId} <-> ${friendId}`);
+  }
 }
 
 module.exports = FriendModel;

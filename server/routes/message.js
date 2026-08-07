@@ -1,12 +1,13 @@
 const express = require('express');
 const MessageModel = require('../models/message');
 const GroupModel = require('../models/group');
+const { requireOwnership } = require('../middleware/auth');
 const logger = require('../logger');
 
 const router = express.Router();
 const HISTORY_LIMIT_MAX = 200;
 
-router.post('/recall', (req, res) => {
+router.post('/recall', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { messageId, userId } = req.body;
     if (!messageId || !userId) {

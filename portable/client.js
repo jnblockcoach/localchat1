@@ -128,6 +128,32 @@ class Client {
     return this.wsSend({ type: 'private_msg', receiverId, content });
   }
 
+  getAiStatus(userId) {
+    return this.api('/api/ai/status' + (userId ? '?userId=' + userId : ''));
+  }
+
+  registerAi(username, registrantId) {
+    return this.api('/api/ai/register', {
+      method: 'POST',
+      body: JSON.stringify({ username, registrantId }),
+    });
+  }
+
+  getAiWorkspace(file, userId) {
+    return this.api(`/api/ai/workspace${file ? '?file=' + encodeURIComponent(file) : ''}${userId ? (file ? '&' : '?') + 'userId=' + userId : ''}`);
+  }
+
+  getAiPeers() {
+    return this.api('/api/ai/peers');
+  }
+
+  interconnectOpenClaw(targetIp) {
+    return this.api('/api/ai/interconnect', {
+      method: 'POST',
+      body: JSON.stringify({ targetIp }),
+    });
+  }
+
   on(type, handler) {
     this.handlers[type] = handler;
   }

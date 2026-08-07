@@ -219,4 +219,55 @@ window.API = {
     return res.json();
   },
 
+  async getAiStatus(userId) {
+    const res = await fetch('/api/ai/status' + (userId ? '?userId=' + userId : ''));
+    return res.json();
+  },
+
+  async registerAi(username, registrantId) {
+    const res = await fetch('/api/ai/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, registrantId }),
+    });
+    return res.json();
+  },
+
+  async getAiWorkspace(file, userId) {
+    const res = await fetch(`/api/ai/workspace${file ? '?file=' + encodeURIComponent(file) : ''}${userId ? (file ? '&' : '?') + 'userId=' + userId : ''}`);
+    return res.json();
+  },
+
+  async getAiPeers() {
+    const res = await fetch('/api/ai/peers');
+    return res.json();
+  },
+
+  async interconnectOpenClaw(targetIp) {
+    const res = await fetch('/api/ai/interconnect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetIp }),
+    });
+    return res.json();
+  },
+
+  async acceptAiPeer(targetIp, userId) {
+    const res = await fetch('/api/ai/interconnect/accept', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetIp, userId }),
+    });
+    return res.json();
+  },
+
+  async rejectAiPeer(targetIp, userId) {
+    const res = await fetch('/api/ai/interconnect/reject', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetIp, userId }),
+    });
+    return res.json();
+  },
+
 };

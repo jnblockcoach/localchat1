@@ -2,11 +2,12 @@ const express = require('express');
 const FriendModel = require('../models/friend');
 const UserModel = require('../models/user');
 const { notifyFriendRequest, notifyRequestHandled, notifyNewFriend, notifyFriendRemoved } = require('../websocket');
+const { requireOwnership } = require('../middleware/auth');
 const logger = require('../logger');
 
 const router = express.Router();
 
-router.post('/add', (req, res) => {
+router.post('/add', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { userId, friendId } = req.body;
     if (!userId || !friendId) {
@@ -14,6 +15,13 @@ router.post('/add', (req, res) => {
     }
     if (Number(userId) === Number(friendId)) {
       return res.status(400).json({ error: '不能添加自己为好友' });
+    }
+
+    // 目标是 AI 助理账号：直接建立好友关系（无需等待对方接受）
+    const target = UserModel.findById(friendId);
+    if (target && target.is_ai) {
+      FriendModel.autoFriend(userId, friendId);
+      return res.json({ request: { status: 'accepted' }, friend: target });
     }
 
     const existing = FriendModel.getRelationship(userId, friendId);
@@ -31,7 +39,7 @@ router.post('/add', (req, res) => {
   }
 });
 
-router.post('/accept', (req, res) => {
+router.post('/accept', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { userId, friendId } = req.body;
     if (!userId || !friendId) {
@@ -54,7 +62,7 @@ router.post('/accept', (req, res) => {
   }
 });
 
-router.post('/reject', (req, res) => {
+router.post('/reject', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { userId, friendId } = req.body;
     if (!userId || !friendId) {
@@ -111,7 +119,7 @@ router.get('/sent', (req, res) => {
   }
 });
 
-router.delete('/', (req, res) => {
+router.delete('/', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { userId, friendId } = req.body;
     if (!userId || !friendId) {

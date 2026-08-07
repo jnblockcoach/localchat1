@@ -68,6 +68,46 @@ class Client {
     return this.api('/api/users/online');
   }
 
+  getAiStatus(userId) {
+    return this.api('/api/ai/status' + (userId ? '?userId=' + userId : ''));
+  }
+
+  registerAi(username, registrantId) {
+    return this.api('/api/ai/register', {
+      method: 'POST',
+      body: JSON.stringify({ username, registrantId }),
+    });
+  }
+
+  getAiWorkspace(file, userId) {
+    return this.api(`/api/ai/workspace${file ? '?file=' + encodeURIComponent(file) : ''}${userId ? (file ? '&' : '?') + 'userId=' + userId : ''}`);
+  }
+
+  getAiPeers() {
+    return this.api('/api/ai/peers');
+  }
+
+  interconnectOpenClaw(targetIp) {
+    return this.api('/api/ai/interconnect', {
+      method: 'POST',
+      body: JSON.stringify({ targetIp }),
+    });
+  }
+
+  acceptAiPeer(targetIp, userId) {
+    return this.api('/api/ai/interconnect/accept', {
+      method: 'POST',
+      body: JSON.stringify({ targetIp, userId }),
+    });
+  }
+
+  rejectAiPeer(targetIp, userId) {
+    return this.api('/api/ai/interconnect/reject', {
+      method: 'POST',
+      body: JSON.stringify({ targetIp, userId }),
+    });
+  }
+
   getFriends(userId) {
     return this.api(`/api/friends?userId=${userId}`);
   }

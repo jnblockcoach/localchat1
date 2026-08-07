@@ -16,7 +16,10 @@ window.APP = {
       const container = UI.getEl('existing-accounts');
       if (users.length > 0) {
         container.innerHTML = '<div class="existing-accounts-label">本机已有账号（点击登录）：</div>' + users
-          .map((u) => `<button class="existing-account-btn" data-user-id="${u.id}" data-username="${UI.escapeHtml(u.username)}"><strong>#${u.id}</strong> ${UI.escapeHtml(u.username)} <span style="color:#888;font-size:12px">(${UI.escapeHtml(u.ip)}-${u.ip_index || '?'})</span></button>`)
+          .map((u) => {
+            const idLabel = u.is_ai ? (u.display_id || ('openclaw-' + u.ip + '-?')) : (u.ip + '-' + (u.ip_index || '?'));
+            return `<button class="existing-account-btn" data-user-id="${u.id}" data-username="${UI.escapeHtml(u.username)}"><strong>#${u.id}</strong> ${UI.escapeHtml(u.username)} <span style="color:#888;font-size:12px">(${UI.escapeHtml(idLabel)})</span></button>`;
+          })
           .join('');
         container.querySelectorAll('.existing-account-btn').forEach((btn) => {
           btn.addEventListener('click', () => this.loginWithExisting(Number(btn.dataset.userId), btn.dataset.username));
@@ -162,6 +165,9 @@ window.APP = {
 
     $('online-hosts-btn').addEventListener('click', () => this.showOnlineHosts());
 
+    // 注册 AI 助理：检测本机 OpenClaw → 输入名称 → 注册并自动加为好友
+    $('ai-setup-btn').addEventListener('click', () => this.aiSetup());
+
     $('create-group-btn').addEventListener('click', async () => {
       try {
         const friends = await API.getFriends(currentUser.id);
@@ -283,6 +289,16 @@ window.APP = {
 
     WS.on('friend_request', () => {
       this.refreshFriendRequestsBadge();
+    });
+
+    // OpenClaw 机器互联请求（与好友请求同等级）
+    WS.on('openclaw_request', (data) => {
+      const ip = (data && data.fromIp) || '';
+      const errEl = document.createElement('div');
+      errEl.style.cssText = 'position:fixed;bottom:60px;left:50%;transform:translateX(-50%);padding:8px 20px;background:#f59e0b;color:#fff;border-radius:6px;font-size:13px;z-index:9999';
+      errEl.textContent = `📡 ${ip} 请求互联 OpenClaw，请到「好友请求」中处理`;
+      document.body.appendChild(errEl);
+      setTimeout(() => errEl.remove(), 6000);
     });
 
     WS.on('request_handled', () => {
@@ -659,6 +675,111 @@ window.APP = {
     UI.show('profile-modal');
   },
 
+  // AI 助理管理：状态 / 注册 / 查看 Workspace
+  async aiSetup() {
+    let status = null;
+    try {
+      status = await API.getAiStatus(currentUser ? currentUser.id : null);
+    } catch {
+      alert('无法连接服务器');
+      return;
+    }
+    this._aiStatus = status;
+
+    const body = UI.getEl('ai-modal-body');
+    const oc = (status && status.openclaw) || {};
+    const acc = (status && status.account) || null;
+    let html = `<div style="margin-bottom:10px">本机 OpenClaw：<strong style="color:${oc.running ? '#4ade80' : '#e94560'}">${oc.running ? '● 运行中' : '○ 未检测到'}</strong></div>`;
+    if (acc) {
+      const idLabel = acc.display_id || ('openclaw-' + acc.ip + '-?');
+      html += `<div style="margin-bottom:14px">已注册 AI 助理：<strong>${UI.escapeHtml(acc.username)}</strong> <span style="color:#888">(${UI.escapeHtml(idLabel)})</span></div>`;
+      html += `<button class="modal-btn" id="ai-workspace-btn">📂 查看 AI Workspace</button>`;
+    } else if (oc.running) {
+      html += `<div style="margin-bottom:14px;color:#888">尚未注册 AI 助理</div>`;
+      html += `<button class="modal-btn" id="ai-register-btn">➕ 注册 AI 助理</button>`;
+    } else {
+      html += `<div style="color:#e94560">请先在本机启动 OpenClaw gateway，再注册 AI 助理</div>`;
+    }
+    body.innerHTML = html;
+
+    const regBtn = document.getElementById('ai-register-btn');
+    if (regBtn) {
+      regBtn.addEventListener('click', async () => {
+        const name = prompt('请输入 AI 助理名称：', 'AI助手');
+        if (!name || !name.trim()) return;
+        const result = await API.registerAi(name.trim(), currentUser ? currentUser.id : null);
+        if (result.error) { alert(result.error); return; }
+        alert(`AI 助理已注册：${result.user.username}（${result.user.display_id || ('openclaw-' + result.user.ip + '-?')}），已自动添加为好友`);
+        await this.refreshFriendList();
+        this.aiSetup();
+      });
+    }
+
+    // 机器互联 OpenClaw 区域
+    html += `<div style="border-top:1px solid rgba(255,255,255,0.1);margin-top:14px;padding-top:12px">
+      <div style="margin-bottom:8px;font-weight:bold">机器互联 OpenClaw</div>
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <input id="ai-peer-ip" placeholder="目标机器 IP" style="flex:1;padding:6px;border-radius:4px;border:1px solid rgba(255,255,255,0.2);background:rgba(0,0,0,0.3);color:#eee" />
+        <button class="search-result-action" id="ai-peer-btn">发起互联</button>
+      </div>
+      <div id="ai-peer-list" style="font-size:12px;color:#888"></div>
+    </div>`;
+    body.innerHTML = html;
+
+    const peerIp = document.getElementById('ai-peer-ip');
+    const peerBtn = document.getElementById('ai-peer-btn');
+    if (peerBtn && peerIp) {
+      peerBtn.addEventListener('click', async () => {
+        const ip = peerIp.value.trim();
+        if (!ip) { alert('请输入目标机器 IP'); return; }
+        const r = await API.interconnectOpenClaw(ip);
+        if (r.error) { alert(r.error); return; }
+        alert(r.message || '请求已发送');
+        this.aiSetup();
+      });
+      this.renderAiPeers();
+    }
+    const wsBtn = document.getElementById('ai-workspace-btn');
+    if (wsBtn) {
+      wsBtn.addEventListener('click', () => this.showAiWorkspace());
+    }
+
+    UI.show('ai-modal');
+  },
+
+  // 查看 AI Workspace：文件列表 + 内容
+  async showAiWorkspace() {
+    const listEl = UI.getEl('workspace-file-list');
+    const contentEl = UI.getEl('workspace-file-content');
+    listEl.innerHTML = '加载中...';
+    contentEl.textContent = '';
+    let data = null;
+    try {
+      data = await API.getAiWorkspace(null, currentUser ? currentUser.id : null);
+    } catch {}
+    if (!data || !data.files) {
+      listEl.innerHTML = '<div class="no-results">无法读取 Workspace</div>';
+      UI.show('workspace-modal');
+      return;
+    }
+    if (data.error) {
+      listEl.innerHTML = `<div class="no-results">${UI.escapeHtml(data.error)}</div>`;
+    } else if (data.files.length === 0) {
+      listEl.innerHTML = '<div class="no-results">Workspace 为空</div>';
+    } else {
+      listEl.innerHTML = data.files.map((f) => `<button class="search-result-action" style="display:block;width:100%;margin-bottom:6px" data-ws-file="${UI.escapeHtml(f.name)}">${UI.escapeHtml(f.name)} <span style="color:#888;font-size:11px">${(f.size / 1024).toFixed(1)}KB</span></button>`).join('');
+      listEl.querySelectorAll('[data-ws-file]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          contentEl.textContent = '加载中...（本机 OpenClaw workspace）';
+          const r = await API.getAiWorkspace(btn.dataset.wsFile, currentUser ? currentUser.id : null);
+          if (r.error) contentEl.textContent = r.error;
+          else contentEl.textContent = r.content;
+        });
+      });
+    }
+    UI.show('workspace-modal');
+  },
+
   async showOnlineHosts() {
     let result = [];
     try {
@@ -670,9 +791,8 @@ window.APP = {
     }
     const body = UI.getEl('online-hosts-body');
 
-    // merge online user info with current online status
-    const onlineIds = UI.onlineUsers;
-    const onlineUsers = result.filter((u) => onlineIds.has(Number(u.id)) && Number(u.id) !== Number(currentUser.id));
+    // 服务器返回的即为权威在线列表（此前误用 UI.onlineUsers 过滤导致只显示好友）
+    const onlineUsers = result.filter((u) => Number(u.id) !== Number(currentUser.id));
 
     if (onlineUsers.length === 0) {
       body.innerHTML = '<div class="no-results">暂无其他在线用户</div>';

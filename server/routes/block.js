@@ -1,10 +1,11 @@
 const express = require('express');
 const BlockModel = require('../models/block');
+const { requireOwnership } = require('../middleware/auth');
 const logger = require('../logger');
 
 const router = express.Router();
 
-router.post('/block', (req, res) => {
+router.post('/block', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { userId, blockedUserId } = req.body;
     if (!userId || !blockedUserId) {
@@ -21,7 +22,7 @@ router.post('/block', (req, res) => {
   }
 });
 
-router.post('/unblock', (req, res) => {
+router.post('/unblock', requireOwnership((req) => req.body.userId), (req, res) => {
   try {
     const { userId, blockedUserId } = req.body;
     if (!userId || !blockedUserId) {
