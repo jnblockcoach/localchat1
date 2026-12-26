@@ -1,63 +1,103 @@
-const express = require('express');
+// 启动入口：数据库 → 清理 → HTTP/WS → 监听
 const http = require('http');
-const path = require('path');
-const { WebSocketServer } = require('ws');
-const { initDatabase } = require('./db');
-const { setupWebSocket } = require('./websocket');
+const https = require('https');
+const fs = require('fs');
+const os = require('os');
+const config = require('./config');
 const logger = require('./logger');
+const { initDatabase } = require('./db');
+const { cleanupOrphanFiles } = require('./cleanup');
+const { setupWebSocket } = require('./ws');
+const { createApp } = require('./app');
+const { installProcessGuards } = require('./errors');
+const pkg = require('../package.json');
 
-const userRoutes = require('./routes/user');
-const friendRoutes = require('./routes/friend');
-const groupRoutes = require('./routes/group');
-const messageRoutes = require('./routes/message');
-const blockRoutes = require('./routes/block');
-const fileRoutes = require('./routes/file');
-const cliRoutes = require('./routes/cli');
-const aiRoutes = require('./routes/ai');
+installProcessGuards(logger);
 
-const PORT = 3000;
+logger.info(`初始化数据库... (LocalChat ${pkg.version})`);
+try {
+  initDatabase();
+} catch (err) {
+  logger.error(`数据库初始化失败: ${err.message}`);
+  process.exit(1);
+}
 
-logger.info('正在初始化数据库...');
-initDatabase();
-logger.info('数据库初始化完成');
+try {
+  cleanupOrphanFiles();
+} catch (err) {
+  logger.warn(`孤儿文件清理失败: ${err.message}`);
+}
+setInterval(() => {
+  try {
+    cleanupOrphanFiles();
+  } catch (err) {
+    logger.warn(`孤儿文件清理失败: ${err.message}`);
+  }
+}, config.CLEANUP.intervalMs).unref();
 
-const app = express();
-app.use(express.json());
-app.use(logger.request);
-app.use(express.static(path.join(__dirname, '..', 'public')));
+const hasCert = Boolean(config.TLS.cert);
+const hasKey = Boolean(config.TLS.key);
+if (hasCert !== hasKey) {
+  logger.error('TLS 配置不完整：LOCALCHAT_TLS_CERT 与 LOCALCHAT_TLS_KEY 必须同时提供');
+  process.exit(1);
+}
+const secure = hasCert && hasKey;
+const app = createApp({ secure });
+let server;
+if (secure) {
+  let tlsOptions;
+  try {
+    tlsOptions = {
+      cert: fs.readFileSync(config.TLS.cert),
+      key: fs.readFileSync(config.TLS.key),
+    };
+  } catch (err) {
+    logger.error(`TLS 证书加载失败: ${err.message}`);
+    process.exit(1);
+  }
+  server = https.createServer(tlsOptions, app);
+  logger.info('TLS 已启用（HTTPS/WSS）');
+} else {
+  server = http.createServer(app);
+}
 
-app.use('/api/users', userRoutes);
-app.use('/api/friends', friendRoutes);
-app.use('/api/groups', groupRoutes);
-app.use('/api/messages', messageRoutes);
-app.use('/api/block', blockRoutes);
-app.use('/api/files', fileRoutes);
-app.use('/cli', cliRoutes);
-app.use('/api/ai', aiRoutes);
+try {
+  setupWebSocket(server);
+} catch (err) {
+  logger.error(`WebSocket 初始化失败: ${err.message}`);
+  process.exit(1);
+}
 
-const server = http.createServer(app);
+// 端口占用、权限不足等监听错误必须让进程失败退出，而不是被进程级兜底吞掉。
+server.on('error', (err) => {
+  logger.error(`服务器监听失败: ${err.message}`);
+  process.exit(1);
+});
 
-const wss = new WebSocketServer({ server });
-setupWebSocket(wss);
-
-server.listen(PORT, '0.0.0.0', () => {
-  const os = require('os');
-  const nets = os.networkInterfaces();
-  const addresses = [];
-  for (const name of Object.keys(nets)) {
-    for (const net of nets[name]) {
-      if (net.family === 'IPv4' && !net.internal) {
-        addresses.push(net.address);
+const hostForUrl = (address) => (String(address).includes(':') ? `[${address}]` : address);
+const listenCallback = () => {
+  logger.info('========================================');
+  logger.info(`  LocalChat ${pkg.version} 已启动`);
+  logger.info('========================================');
+  logger.info(`  监听地址: ${config.HOST || '所有接口'}:${config.PORT}`);
+  logger.info(`  本机访问: ${secure ? 'https' : 'http'}://127.0.0.1:${config.PORT}`);
+  if (!config.HOST) {
+    logger.info(`  本机 IPv6: ${secure ? 'https' : 'http'}://[::1]:${config.PORT}`);
+  }
+  for (const name of Object.keys(os.networkInterfaces())) {
+    for (const net of os.networkInterfaces()[name] || []) {
+      if ((net.family === 'IPv4' || net.family === 'IPv6') && !net.internal) {
+        logger.info(`  局域网访问: ${secure ? 'https' : 'http'}://${hostForUrl(net.address)}:${config.PORT}`);
       }
     }
   }
+  logger.info('========================================');
+};
 
-  logger.info('========================================');
-  logger.info('  LocalChat 已启动');
-  logger.info('========================================');
-  logger.info(`  本机访问: http://127.0.0.1:${PORT}`);
-  addresses.forEach((addr) => {
-    logger.info(`  局域网访问: http://${addr}:${PORT}`);
-  });
-  logger.info('========================================');
-});
+try {
+  if (config.HOST) server.listen(config.PORT, config.HOST, listenCallback);
+  else server.listen(config.PORT, listenCallback);
+} catch (err) {
+  logger.error(`服务器监听失败: ${err.message}`);
+  process.exit(1);
+}

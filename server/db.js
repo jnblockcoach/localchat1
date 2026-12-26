@@ -1,23 +1,22 @@
+// SQLite 初始化、表结构、索引与老库迁移
 const { DatabaseSync } = require('node:sqlite');
-const path = require('path');
 const fs = require('fs');
+const path = require('path');
+const config = require('./config');
 const logger = require('./logger');
 
-const DB_PATH = path.join(__dirname, '..', 'data', 'chat.db');
-
-let db;
+let db = null;
 
 function initDatabase() {
-  const dataDir = path.dirname(DB_PATH);
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
+  fs.mkdirSync(path.dirname(config.DB_PATH), { recursive: true });
+  fs.mkdirSync(config.FILES_DIR, { recursive: true });
 
-  db = new DatabaseSync(DB_PATH);
-  logger.info(`数据库文件: ${DB_PATH}`);
+  db = new DatabaseSync(config.DB_PATH);
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA foreign_keys = ON');
-  logger.info('数据库 PRAGMA 配置完成');
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+  } catch {}
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -84,19 +83,6 @@ function initDatabase() {
       FOREIGN KEY (blocked_user_id) REFERENCES users(id)
     );
 
-    CREATE INDEX IF NOT EXISTS idx_blocked_users_user ON blocked_users(user_id);
-
-    CREATE INDEX IF NOT EXISTS idx_messages_private
-      ON messages(type, sender_id, receiver_id);
-    CREATE INDEX IF NOT EXISTS idx_messages_group
-      ON messages(type, group_id);
-    CREATE INDEX IF NOT EXISTS idx_friends_user
-      ON friends(user_id);
-    CREATE INDEX IF NOT EXISTS idx_group_members_group
-      ON group_members(group_id);
-    CREATE INDEX IF NOT EXISTS idx_group_members_user
-      ON group_members(user_id);
-
     CREATE TABLE IF NOT EXISTS files (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       original_name TEXT NOT NULL,
@@ -118,65 +104,127 @@ function initDatabase() {
       FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
     );
 
-    CREATE INDEX IF NOT EXISTS idx_group_mutes_user ON group_mutes(user_id);
-
     CREATE TABLE IF NOT EXISTS ai_peers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ip TEXT NOT NULL UNIQUE,
       status TEXT CHECK(status IN ('pending','accepted')) DEFAULT 'pending',
+      token TEXT,
       created_at DATETIME DEFAULT (datetime('now')),
       accepted_at DATETIME
     );
+
+    CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_private ON messages(type, sender_id, receiver_id);
+    CREATE INDEX IF NOT EXISTS idx_messages_group ON messages(type, group_id);
+    CREATE INDEX IF NOT EXISTS idx_group_members_group ON group_members(group_id);
+    CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(user_id);
+    CREATE INDEX IF NOT EXISTS idx_group_mutes_user ON group_mutes(user_id);
+    CREATE INDEX IF NOT EXISTS idx_blocked_users_user ON blocked_users(user_id);
+    CREATE INDEX IF NOT EXISTS idx_files_uploader ON files(uploader_id);
   `);
 
-  try { db.exec('ALTER TABLE messages ADD COLUMN file_id INTEGER REFERENCES files(id)'); } catch {}
+  // 增量补列（老库兼容）
+  const alter = (sql) => {
+    try {
+      db.exec(sql);
+    } catch {}
+  };
+  alter('ALTER TABLE messages ADD COLUMN file_id INTEGER REFERENCES files(id)');
+  alter("ALTER TABLE groups ADD COLUMN announcement TEXT DEFAULT ''");
+  alter("ALTER TABLE group_members ADD COLUMN role TEXT CHECK(role IN ('member','admin')) DEFAULT 'member'");
+  alter('ALTER TABLE users ADD COLUMN is_ai INTEGER DEFAULT 0');
+  alter('ALTER TABLE users ADD COLUMN display_id TEXT');
 
-  try { db.exec('ALTER TABLE groups ADD COLUMN announcement TEXT DEFAULT \'\''); } catch {}
-
-  try { db.exec('ALTER TABLE group_members ADD COLUMN role TEXT CHECK(role IN (\'member\',\'admin\')) DEFAULT \'member\''); } catch {}
-
-  try { db.exec("ALTER TABLE users ADD COLUMN is_ai INTEGER DEFAULT 0"); } catch {}
-  try { db.exec('ALTER TABLE users ADD COLUMN display_id TEXT'); } catch {}
-
-  // AI 账号全局唯一（数据库级约束，防止并发/异常路径重复注册）
+  try {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_messages_file ON messages(file_id)');
+  } catch {}
   try {
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_ai_unique ON users(is_ai) WHERE is_ai = 1');
   } catch {}
 
   migrateUsersTable();
-
-  logger.info('数据库表结构初始化完成');
+  logger.info(`数据库就绪: ${config.DB_PATH}`);
   return db;
+}
+
+// 老库 users.ip 曾为 UNIQUE：重建表，保留数据与新增列
+function usersHasUniqueIp() {
+  const info = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get();
+  if (!info) return false;
+  if (info.sql.includes('ip TEXT UNIQUE') || info.sql.includes('ip TEXT NOT NULL UNIQUE')) return true;
+  // 兼容 UNIQUE(ip) 表约束产生的 autoindex。
+  for (const index of db.prepare("PRAGMA index_list('users')").all()) {
+    if (!index.unique) continue;
+    const name = String(index.name).replace(/'/g, "''");
+    const columns = db.prepare(`PRAGMA index_info('${name}')`).all();
+    if (columns.length === 1 && columns[0].name === 'ip') return true;
+  }
+  return false;
 }
 
 function migrateUsersTable() {
   try {
-    const tableInfo = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").get();
-    if (tableInfo && tableInfo.sql.includes('ip TEXT UNIQUE')) {
-      logger.info('迁移 users 表: 移除 ip UNIQUE 约束');
-      db.exec('CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, ip TEXT NOT NULL, username TEXT NOT NULL, created_at DATETIME DEFAULT (datetime(\'now\')))');
-      db.exec('INSERT INTO users_new (id, ip, username, created_at) SELECT id, ip, username, created_at FROM users');
+    if (!usersHasUniqueIp()) return;
+
+    logger.info('迁移 users 表: 移除 ip UNIQUE 约束');
+    const cols = db.prepare("SELECT name FROM pragma_table_info('users')").all().map((c) => c.name);
+    const hasAi = cols.includes('is_ai');
+    const hasDisplay = cols.includes('display_id');
+
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      db.exec('BEGIN TRANSACTION');
+      db.exec('DROP TABLE IF EXISTS users_new');
+      db.exec(`CREATE TABLE users_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ip TEXT NOT NULL,
+        username TEXT NOT NULL,
+        is_ai INTEGER DEFAULT 0,
+        display_id TEXT,
+        created_at DATETIME DEFAULT (datetime('now'))
+      )`);
+      db.exec(`INSERT INTO users_new (id, ip, username, ${hasAi ? 'is_ai, ' : ''}${hasDisplay ? 'display_id, ' : ''}created_at)
+               SELECT id, ip, username, ${hasAi ? 'is_ai, ' : ''}${hasDisplay ? 'display_id, ' : ''}created_at FROM users`);
       db.exec('DROP TABLE users');
       db.exec('ALTER TABLE users_new RENAME TO users');
-      logger.info('users 表迁移完成');
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {}
+      throw err;
+    } finally {
+      db.exec('PRAGMA foreign_keys = ON');
     }
+
+    try {
+      db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_ai_unique ON users(is_ai) WHERE is_ai = 1');
+    } catch {}
+    logger.info('users 表迁移完成');
   } catch (err) {
     logger.warn(`users 表迁移跳过: ${err.message}`);
   }
-
-  try {
-    const info = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='group_members'").get();
-    if (info && !info.sql.includes('role')) {
-      db.exec("ALTER TABLE group_members ADD COLUMN role TEXT CHECK(role IN ('member','admin')) DEFAULT 'member'");
-    }
-  } catch {}
 }
 
 function getDb() {
-  if (!db) {
-    throw new Error('Database not initialized');
-  }
+  if (!db) throw new Error('Database not initialized');
   return db;
 }
 
-module.exports = { initDatabase, getDb };
+// 事务助手：fn 抛错自动回滚
+function tx(fn) {
+  const database = getDb();
+  database.exec('BEGIN TRANSACTION');
+  try {
+    const result = fn(database);
+    database.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      database.exec('ROLLBACK');
+    } catch {}
+    throw err;
+  }
+}
+
+module.exports = { initDatabase, getDb, tx };

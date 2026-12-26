@@ -1,108 +1,124 @@
-window.WS = {
-  socket: null,
-  handlers: {},
-  manualClose: false,
-  pendingAuth: null,
+// WebSocket 封装：认证、重连、事件分发
+// 关键点：登出（manualClose）后，已排定的重连定时器不得再建立未认证连接。
+window.WS = (() => {
+  let socket = null;
+  let pendingAuth = null;
+  let manualClose = false;
+  let reconnectTimer = null;
+  const handlers = {};
 
-  connect() {
-    if (
-      this.socket &&
-      (this.socket.readyState === WebSocket.OPEN ||
-        this.socket.readyState === WebSocket.CONNECTING)
-    ) {
-      return;
+  const OPEN = 1;
+
+  function emit(type, payload) {
+    if (typeof type !== 'string') return;
+    const handler = Object.prototype.hasOwnProperty.call(handlers, type) ? handlers[type] : null;
+    if (typeof handler === 'function') {
+      try {
+        handler(payload);
+      } catch (err) {
+        console.error('WS 事件处理失败:', type, err);
+      }
     }
-    this.manualClose = false;
+  }
+
+  function isOpen() {
+    return !!socket && socket.readyState === OPEN;
+  }
+
+  function connect() {
+    if (socket && (socket.readyState === OPEN || socket.readyState === 0)) {
+      if (!manualClose) return;
+      // kicked/manualClose 遗留的旧 socket 尚未触发 close 时，强制丢弃并重建
+      const stale = socket;
+      socket = null;
+      try {
+        stale.close();
+      } catch {}
+    }
+    manualClose = false;
 
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    this.socket = new WebSocket(`${protocol}//${location.host}`);
+    const ws = new WebSocket(`${protocol}//${location.host}`);
+    socket = ws;
 
-    this.socket.onopen = () => {
-      console.log('WebSocket 已连接');
-      const handler = this.handlers['ws_connected'];
-      if (handler) handler();
-      // 补发登录认证（覆盖登录时连接尚未就绪、以及断线自动重连后未认证的情况）
-      if (this.pendingAuth) {
-        this.socket.send(JSON.stringify({ type: 'auth', userId: this.pendingAuth }));
-      }
+    ws.onopen = () => {
+      if (socket !== ws) return;
+      emit('ws_connected');
+      if (pendingAuth) socket.send(JSON.stringify({ type: 'auth', userId: pendingAuth }));
     };
 
-    this.socket.onmessage = (event) => {
+    ws.onmessage = (event) => {
+      if (socket !== ws) return;
+      let data;
       try {
-        const data = JSON.parse(event.data);
-        // 被其他设备顶替登录：停止自动重连，避免互踢死循环
-        if (data.type === 'kicked') {
-          this.manualClose = true;
-        }
-        const handler = this.handlers[data.type];
-        if (handler) {
-          handler(data);
-        }
-      } catch (err) {
-        console.error('WS消息解析失败:', err);
+        data = JSON.parse(event.data);
+      } catch {
+        return;
       }
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'kicked') manualClose = true;
+      emit(data.type, data);
     };
 
-    this.socket.onclose = () => {
-      console.log('WebSocket 已断开，3秒后重连...');
-      const handler = this.handlers['ws_disconnected'];
-      if (handler) handler();
-      if (!this.manualClose) {
-        setTimeout(() => this.connect(), 3000);
-      }
+    ws.onclose = () => {
+      // 旧连接的 close 事件不能覆盖新连接的状态或触发重复重连。
+      if (socket !== ws) return;
+      emit('ws_disconnected');
+      socket = null;
+      if (manualClose) return;
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        if (!manualClose) connect();
+      }, 3000);
     };
 
-    this.socket.onerror = (err) => {
-      console.error('WebSocket 错误:', err);
-      const handler = this.handlers['ws_error'];
-      if (handler) handler(err);
+    ws.onerror = (err) => {
+      if (socket !== ws) return;
+      emit('ws_error', err);
     };
-  },
+  }
 
-  on(type, handler) {
-    this.handlers[type] = handler;
-  },
+  function auth(userId) {
+    pendingAuth = userId;
+    if (isOpen()) socket.send(JSON.stringify({ type: 'auth', userId }));
+  }
 
-  send(data) {
-    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(data));
-    } else {
-      const handler = this.handlers['send_error'];
-      if (handler) handler(data);
-    }
-  },
-
-  auth(userId) {
-    this.pendingAuth = userId;
-    if (this.socket && this.socket.readyState === WebSocket.OPEN) {
-      this.send({ type: 'auth', userId });
-    }
-  },
-
-  disconnect() {
-    this.manualClose = true;
-    this.pendingAuth = null;
-    if (this.socket) {
+  function send(data) {
+    if (isOpen()) {
       try {
-        this.socket.close();
+        socket.send(JSON.stringify(data));
+        return true;
       } catch {}
-      this.socket = null;
     }
-  },
+    emit('send_error', data);
+    return false;
+  }
 
-  sendPrivateMsg(receiverId, content) {
-    this.send({ type: 'private_msg', receiverId, content });
-  },
+  function disconnect() {
+    manualClose = true;
+    pendingAuth = null;
+    clearTimeout(reconnectTimer);
+    const ws = socket;
+    socket = null;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {}
+    }
+  }
 
-  sendGroupMsg(groupId, content) {
-    this.send({ type: 'group_msg', groupId, content });
-  },
-
-  sendFileMsg(data) {
-    this.send({ type: 'file_msg', ...data });
-  },
-
-  recall(messageId) {
-    this.send({ type: 'recall', messageId });
-  },
-};
+  return {
+    connect,
+    auth,
+    send,
+    disconnect,
+    isOpen,
+    on: (type, handler) => {
+      handlers[type] = handler;
+    },
+    sendPrivateMsg: (receiverId, content) => send({ type: 'private_msg', receiverId, content }),
+    sendGroupMsg: (groupId, content) => send({ type: 'group_msg', groupId, content }),
+    sendFileMsg: (data) => send({ type: 'file_msg', ...data }),
+    recall: (messageId) => send({ type: 'recall', messageId }),
+  };
+})();

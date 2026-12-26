@@ -1,52 +1,57 @@
+// 本地缓存：按账号隔离、版本迁移、登出清理
 window.CACHE = {
   MAX_PER_CONVERSATION: 100,
   CACHE_VERSION: 3,
   VERSION_KEY: 'chat_cache_version',
   USER_KEY: 'chat_current_user',
 
-  // 缓存键含用户维度：不同账号的聊天记录互不可见
-  getKey(uid, type, id) {
+  key(uid, type, id) {
     return `chat_cache_${uid}_${type}_${id}`;
   },
 
   getMessages(uid, type, id) {
     try {
-      const key = this.getKey(uid, type, id);
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : [];
+      const raw = localStorage.getItem(this.key(uid, type, id));
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
     } catch {
       return [];
     }
   },
 
   setMessages(uid, type, id, messages) {
-    const key = this.getKey(uid, type, id);
-    const trimmed = messages.slice(-this.MAX_PER_CONVERSATION);
+    if (!Array.isArray(messages)) return;
     try {
-      localStorage.setItem(key, JSON.stringify(trimmed));
+      localStorage.setItem(this.key(uid, type, id), JSON.stringify(messages.slice(-this.MAX_PER_CONVERSATION)));
     } catch {}
   },
 
   addMessage(uid, type, id, message) {
-    const messages = this.getMessages(uid, type, id);
-    const exists = messages.some((m) => Number(m.id) === Number(message.id));
-    if (!exists) {
-      messages.push(message);
-      this.setMessages(uid, type, id, messages);
+    const list = this.getMessages(uid, type, id);
+    if (!list.some((m) => Number(m.id) === Number(message.id))) {
+      list.push(message);
+      this.setMessages(uid, type, id, list);
     }
   },
 
   updateMessage(uid, type, id, messageId, updates) {
-    const messages = this.getMessages(uid, type, id);
-    const idx = messages.findIndex((m) => Number(m.id) === Number(messageId));
-    if (idx !== -1) {
-      messages[idx] = { ...messages[idx], ...updates };
-      this.setMessages(uid, type, id, messages);
-    }
+    const list = this.getMessages(uid, type, id);
+    const index = list.findIndex((m) => Number(m.id) === Number(messageId));
+    if (index === -1) return;
+    list[index] = { ...list[index], ...updates };
+    this.setMessages(uid, type, id, list);
   },
 
-  clear(uid, type, id) {
-    localStorage.removeItem(this.getKey(uid, type, id));
+  clearUserCaches(uid) {
+    try {
+      const prefix = `chat_cache_${uid}_`;
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(prefix)) keys.push(key);
+      }
+      keys.forEach((key) => localStorage.removeItem(key));
+    } catch {}
   },
 
   saveUser(user) {
@@ -65,21 +70,23 @@ window.CACHE = {
   },
 
   clearUser() {
-    localStorage.removeItem(this.USER_KEY);
+    try {
+      localStorage.removeItem(this.USER_KEY);
+    } catch {}
   },
 
+  // 缓存结构升级时清理旧聊天缓存
   checkVersion() {
-    const v = parseInt(localStorage.getItem(this.VERSION_KEY));
-    if (v !== this.CACHE_VERSION) {
-      const keysToRemove = [];
+    try {
+      const version = parseInt(localStorage.getItem(this.VERSION_KEY), 10);
+      if (version === this.CACHE_VERSION) return;
+      const keys = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key && key.startsWith('chat_cache_')) {
-          keysToRemove.push(key);
-        }
+        if (key && key.startsWith('chat_cache_')) keys.push(key);
       }
-      keysToRemove.forEach((k) => localStorage.removeItem(k));
+      keys.forEach((key) => localStorage.removeItem(key));
       localStorage.setItem(this.VERSION_KEY, String(this.CACHE_VERSION));
-    }
+    } catch {}
   },
 };

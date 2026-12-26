@@ -1,63 +1,42 @@
-// OpenClaw LocalChat channel 插件
-// 1.7-snapshot2：完整收发链路——LocalChat 消息注入 OpenClaw 会话，AI 回复发回 LocalChat。
+// OpenClaw LocalChat Channel 插件：连接编排（连接器 + Gateway 管理器 + 消息链路）
 import { createChatChannelPlugin } from 'openclaw/plugin-sdk/channel-core';
 import { getChatChannelMeta } from 'openclaw/plugin-sdk/channel-plugin-common';
 import { LocalChatConnector } from './connector.js';
-import { GatewayChat } from './gateway-client.js';
+import { GatewayManager } from './gateway-manager.js';
+import { CHANNEL_ID, resolveAccount, configAdapter } from './config.js';
+import { handleInbound } from './inbound.js';
 
-const CHANNEL_ID = 'localchat';
-const DEFAULT_AGENT = 'main';
-
-// 模块级单例：startAccount 可能被 gateway 多次调用，避免产生多套连接互踢
+// 模块级单例：startAccount 可能被 gateway 多次调用，避免多套连接互踢
 let sharedConnector = null;
 let sharedGateway = null;
+let sharedPeerPoll = null;
+let sharedManager = null;
+// 记录复用共享连接的上下文；只有最后一个上下文停止时才真正断开共享资源。
+const sharedContexts = new Set();
+// 记录已请求停止的上下文，用于取消仍在进行中的启动流程。
+const cancelledContexts = new WeakSet();
 
-function resolveAccount(cfg) {
-  const c = (cfg && cfg.channels && cfg.channels.localchat) || {};
-  return {
-    accountId: 'default',
-    enabled: true,
-    configured: Boolean(c.serverUrl),
-    serverUrl: c.serverUrl || 'http://127.0.0.1:3000',
-    botUserId: c.botUserId ?? null,
-    botUsername: c.botUsername || 'AI助手',
-    mentionOnly: c.mentionOnly !== false,
+function createLog(ctx) {
+  return (message) => {
+    try {
+      const logger = ctx.runtime && ctx.runtime.logging
+        ? ctx.runtime.logging.getChildLogger({ plugin: CHANNEL_ID })
+        : null;
+      if (logger && logger.info) logger.info(message);
+      else console.log(message);
+    } catch {
+      console.log(message);
+    }
   };
 }
 
-const configAdapter = {
-  listAccountIds: () => ['default'],
-  resolveAccount: (cfg) => resolveAccount(cfg),
-  defaultAccountId: () => 'default',
-  isConfigured: (account) => account.configured,
-  resolveAllowFrom: () => ['*'],
-  resolveDefaultTo: () => null,
-};
-
-// 通过 HTTP 查询服务器接口（不依赖 connector 连接状态）
-async function connectorApi(cfg, path) {
-  const account = resolveAccount(cfg);
-  const serverUrl = String(account.serverUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
-  const res = await fetch(`${serverUrl}${path}`);
-  const text = await res.text();
-  try { return JSON.parse(text); } catch { return null; }
-}
-
-// 将 LocalChat 消息发送给 OpenClaw agent 会话，并把 AI 回复发回 LocalChat
-// 实现方式：插件作为 Gateway WebChat 客户端（chat.send RPC + assistant 事件流）
-async function handleInbound({ connector, gateway, inbound }) {
-  const isDirect = inbound.type === 'private';
-  const sessionKey = `agent:${DEFAULT_AGENT}:localchat:${isDirect ? 'dm' : 'group'}:${inbound.chatId}`;
-
-  const replyText = await gateway.sendChat({
-    sessionKey,
-    message: inbound.content,
+// 注册 AI 消息处理（注意：AI 账号在插件启动后才注册时，轮询成功后也必须调用）
+function attachInbound({ connector, manager, log }) {
+  connector.onMessage((inbound) => {
+    handleInbound({ connector, gateway: manager.gateway, inbound }).catch((err) => {
+      log(`[localchat] inbound 处理失败: ${err.message}`);
+    });
   });
-
-  if (replyText.trim()) {
-    connector.log(`[localchat:outbound] ${inbound.type} chat=${inbound.chatId}: ${replyText.slice(0, 60)}`);
-    connector.sendText({ type: inbound.type, chatId: inbound.chatId, content: replyText });
-  }
 }
 
 export const localChatPlugin = createChatChannelPlugin({
@@ -90,66 +69,50 @@ export const localChatPlugin = createChatChannelPlugin({
     gateway: {
       startAccount: async (ctx) => {
         const account = resolveAccount(ctx.cfg);
+        cancelledContexts.delete(ctx);
+
         // 复用已建立的连接（gateway 重启/恢复时会重复调用 startAccount）
         if (sharedConnector && sharedGateway) {
+          sharedContexts.add(ctx);
           ctx.connector = sharedConnector;
           ctx.gateway = sharedGateway;
+          if (sharedPeerPoll) ctx.peerPollTimer = sharedPeerPoll;
+          if (sharedManager) ctx.gatewayManager = sharedManager;
           if (ctx.ready) ctx.ready();
           return;
         }
-        const log = (m) => {
-          try {
-            const logger = ctx.runtime && ctx.runtime.logging
-              ? ctx.runtime.logging.getChildLogger({ plugin: CHANNEL_ID })
-              : null;
-            if (logger && logger.info) logger.info(m);
-            else console.log(m);
-          } catch { console.log(m); }
-        };
 
-        // 连接 OpenClaw Gateway：优先已确认互联的远程机器，否则本机
-        let gwHost = '127.0.0.1';
-        try {
-          const peersRes = await connectorApi(ctx.cfg, '/api/ai/peers');
-          const peers = (peersRes && Array.isArray(peersRes.peers)) ? peersRes.peers : [];
-          const accepted = peers.find((p) => p.status === 'accepted');
-          if (accepted) {
-            gwHost = accepted.ip;
-            log(`[localchat] 使用互联 OpenClaw: ${accepted.ip}`);
-          }
-        } catch (e) {
-          log('[localchat] 查询互联配置失败（使用本机 OpenClaw）: ' + e.message);
-        }
-        const gatewayCfg = (ctx.cfg && ctx.cfg.gateway) || {};
-        const gwPort = gatewayCfg.port || 18789;
-        let gwUrl = `ws://${gwHost}:${gwPort}`;
-        const gateway = new GatewayChat({
-          url: gwUrl,
-          token: gatewayCfg.auth && gatewayCfg.auth.token,
+        const log = createLog(ctx);
+        // 早期登记，便于 stopAccount 在 manager/connector 尚未就绪时也能取消
+        sharedContexts.add(ctx);
+        const manager = new GatewayManager({
+          cfg: ctx.cfg,
           log,
+          onGatewayChange: (gateway) => {
+            ctx.gateway = gateway;
+            if (!cancelledContexts.has(ctx) && !manager.stopped) sharedGateway = gateway;
+          },
         });
+        ctx.gatewayManager = manager;
+        sharedManager = manager;
         try {
-          await gateway.start();
-          log(`[localchat] Gateway 已连接 (${gwUrl})`);
-        } catch (e) {
-          // M3：远程 OpenClaw 不可用时回退本机，避免 AI 全部不可用
-          if (gwHost !== '127.0.0.1') {
-            log(`[localchat] 远程 Gateway 连接失败（${e.message}），回退本机`);
-            gwHost = '127.0.0.1';
-            gwUrl = `ws://127.0.0.1:${gwPort}`;
-            gateway.url = gwUrl;
-            try {
-              await gateway.start();
-              log(`[localchat] 本机 Gateway 已连接 (${gwUrl})`);
-            } catch (e2) {
-              log(`[localchat] 本机 Gateway 连接失败: ${e2.message}`);
-              throw e2;
-            }
-          } else {
-            log(`[localchat] Gateway 连接失败: ${e.message}`);
-            throw e;
-          }
+          await manager.start();
+        } catch (err) {
+          if (sharedContexts.has(ctx)) sharedContexts.delete(ctx);
+          if (sharedManager === manager) sharedManager = null;
+          // stopAccount 导致的取消不算启动异常
+          if (cancelledContexts.has(ctx) || manager.stopped) return;
+          throw err;
         }
+        if (cancelledContexts.has(ctx) || manager.stopped) {
+          if (!manager.stopped) manager.stop();
+          if (sharedManager === manager) sharedManager = null;
+          if (sharedGateway === manager.gateway) sharedGateway = null;
+          sharedContexts.delete(ctx);
+          return;
+        }
+        ctx.peerPollTimer = manager.timer;
+        sharedPeerPoll = manager.timer;
 
         const connector = new LocalChatConnector({
           serverUrl: account.serverUrl,
@@ -158,49 +121,76 @@ export const localChatPlugin = createChatChannelPlugin({
           mentionOnly: account.mentionOnly,
           log,
         });
+        ctx.connector = connector;
         const started = await connector.start();
+        if (cancelledContexts.has(ctx) || manager.stopped || connector.stopped) {
+          connector.stop();
+          if (sharedConnector === connector) sharedConnector = null;
+          if (sharedManager === manager) sharedManager = null;
+          if (sharedGateway === manager.gateway) sharedGateway = null;
+          if (!manager.stopped) manager.stop();
+          sharedContexts.delete(ctx);
+          return;
+        }
         if (!started) {
-          // AI 助理尚未手工注册：轮询等待（LocalChat 界面注册后自动连接）
+          // AI 助理尚未手工注册：轮询等待；注册成功后连接并接上消息处理
           connector._pollTimer = setInterval(async () => {
+            if (manager.stopped || connector.stopped || cancelledContexts.has(ctx)) return;
             try {
               const ok = await connector.start();
+              if (manager.stopped || connector.stopped || cancelledContexts.has(ctx)) return;
               if (ok) {
                 clearInterval(connector._pollTimer);
+                connector._pollTimer = null;
+                attachInbound({ connector, manager, log });
                 log('[localchat] AI 助理已注册并连接');
               }
-            } catch (e) {
-              log('[localchat] 轮询检查失败: ' + e.message);
+            } catch (err) {
+              log('[localchat] 轮询检查失败: ' + err.message);
             }
           }, 30000);
-          ctx.connector = connector;
-          ctx.gateway = gateway;
+          connector._pollTimer.unref?.();
+          ctx.gateway = manager.gateway;
           sharedConnector = connector;
-          sharedGateway = gateway;
+          sharedGateway = manager.gateway;
+          sharedManager = manager;
           if (ctx.ready) ctx.ready();
           return;
         }
 
-        connector.onMessage((inbound) => {
-          handleInbound({ connector, gateway, inbound }).catch((e) => {
-            log(`[localchat] inbound 处理失败: ${e.message}`);
-          });
-        });
-
-        ctx.connector = connector;
-        ctx.gateway = gateway;
+        attachInbound({ connector, manager, log });
+        ctx.gateway = manager.gateway;
         sharedConnector = connector;
-        sharedGateway = gateway;
+        sharedGateway = manager.gateway;
+        sharedManager = manager;
         if (ctx.ready) ctx.ready();
       },
 
       stopAccount: async (ctx) => {
+        cancelledContexts.add(ctx);
+        if (sharedContexts.has(ctx)) {
+          sharedContexts.delete(ctx);
+          if (sharedContexts.size > 0) return;
+        } else if (sharedContexts.size > 0) {
+          return;
+        }
         if (ctx.connector) {
           if (ctx.connector._pollTimer) clearInterval(ctx.connector._pollTimer);
           ctx.connector.stop();
         }
-        if (ctx.gateway) ctx.gateway.stop();
+        if (ctx.gatewayManager) ctx.gatewayManager.stop();
+        else if (ctx.gateway) {
+          try { ctx.gateway.stop(); } catch {}
+        }
+        if (ctx.peerPollTimer) clearInterval(ctx.peerPollTimer);
+        if (sharedPeerPoll) {
+          clearInterval(sharedPeerPoll);
+          sharedPeerPoll = null;
+        }
         sharedConnector = null;
         sharedGateway = null;
+        sharedManager = null;
+        sharedContexts.clear();
       },
     },
   },

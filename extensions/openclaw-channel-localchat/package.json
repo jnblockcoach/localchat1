@@ -1,6 +1,6 @@
 {
   "name": "openclaw-channel-localchat",
-  "version": "1.7.0-snapshot.7",
+  "version": "2.0.0",
   "description": "OpenClaw LocalChat channel plugin — 把 OpenClaw AI 接入局域网 LocalChat",
   "type": "module",
   "main": "./index.js",

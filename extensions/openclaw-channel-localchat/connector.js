@@ -1,6 +1,25 @@
-// LocalChat 连接核心：机器人账号注册 + WS 收发 + 群聊 @ 过滤
-// 独立于 OpenClaw SDK，可单独测试（npm run test:connector）
+// LocalChat 连接核心：AI 账号发现 + WS 收发 + 群聊 @ 过滤 + 断线重连
+// 独立于 OpenClaw SDK，可单独测试（test/test-connector.js）
 import WebSocket from 'ws';
+
+const OPEN = 1;
+// 服务端 WS 限流为每条连接 30 条/10 秒（固定窗口），留出余量给 auth/错误帧。
+const OUTBOUND_WINDOW_MS = 10000;
+const OUTBOUND_MAX = 25;
+
+// 与服务端 isMentioned 保持一致：@用户名 后不能紧跟 ASCII 字母/数字/下划线。
+export function isBotMentioned(content, username) {
+  if (!username) return false;
+  const token = '@' + username;
+  const text = String(content || '');
+  let index = text.indexOf(token);
+  while (index !== -1) {
+    const next = text[index + token.length];
+    if (next === undefined || !/[\p{L}\p{N}_]/u.test(next)) return true;
+    index = text.indexOf(token, index + 1);
+  }
+  return false;
+}
 
 export class LocalChatConnector {
   constructor({ serverUrl, botUserId = null, botUsername = 'AI助手', mentionOnly = true, log = console.log }) {
@@ -15,86 +34,119 @@ export class LocalChatConnector {
     this.handlers = [];
     this.stopped = false;
     this.reconnectTimer = null;
+    this._kicked = false;
+    this._sendTimes = [];
+    this._sendQueue = Promise.resolve();
   }
 
   async api(path, options = {}) {
-    const res = await fetch(`${this.serverUrl}${path}`, {
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-      ...options,
-    });
-    const text = await res.text();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      return JSON.parse(text);
-    } catch {
-      return { error: `服务器响应异常 (HTTP ${res.status})` };
-    }
-  }
-
-  // 查找已手工注册的 AI 助理账号（不自动注册；未注册返回 null）
-  async findAiAccount() {
-    const res = await this.api('/api/ai/status');
-    if (res && res.account && res.account.id) {
-      this.botUserId = res.account.id;
-      this.user = res.account;
-      return this.user;
-    }
-    return null;
-  }
-
-  // 安全重连：先确认 AI 助理账号再连接（避免 auth 失败循环）
-  async _safeReconnect() {
-    try {
-      const ai = await this.findAiAccount();
-      if (!ai) {
-        this.log('[localchat] AI 助理账号不存在（等待手工注册）');
-        return;
+      const res = await fetch(`${this.serverUrl}${path}`, {
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        signal: controller.signal,
+        ...options,
+      });
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { error: `服务器响应异常 (HTTP ${res.status})` };
       }
-      this.connect();
-    } catch (e) {
-      this.log('[localchat] 重连前检查失败: ' + e.message + '，5 秒后重试');
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = setTimeout(() => this._safeReconnect(), 5000);
+    } catch (err) {
+      return { error: err.name === 'AbortError' ? '请求超时' : err.message };
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  // 启动：查找 AI 助理账号 → 连接 WS → 认证；未注册返回 null（由调用方轮询）
-  async start() {
-    const ai = await this.findAiAccount();
-    if (!ai) {
-      this.log('[localchat] 尚未注册 AI 助理（请在 LocalChat 界面手动注册）');
-      return null;
-    }
-    this.log(`[localchat] AI 助理就绪: ${this.user.username} (#${this.user.id}) @ ${this.serverUrl}`);
-    this.connect();
+  // 区分「服务器不可达」与「AI 未注册」
+  async queryAiAccount() {
+    const res = await this.api('/api/ai/status');
+    if (!res || res.error) return { reachable: false, account: null, error: (res && res.error) || '无响应' };
+    return { reachable: true, account: res.account && res.account.id ? res.account : null };
+  }
+
+  async findAiAccount() {
+    const { account } = await this.queryAiAccount();
+    if (!account) return null;
+    this.botUserId = account.id;
+    this.user = account;
+    // 以服务器上的实际昵称为准，避免配置名与注册名不一致导致群聊 @ 过滤失效。
+    this.botUsername = account.username || this.botUsername;
     return this.user;
   }
 
-  connect() {
+  // 服务器不可达时持续 5 秒退避重试；账号不存在则等待手工注册
+  async _safeReconnect() {
     if (this.stopped) return;
-    // 先关闭旧连接，避免新旧并存导致重复登录互踢循环
-    if (this.ws) {
-      try { this.ws.close(); } catch {}
+    clearTimeout(this.reconnectTimer);
+    try {
+      const { reachable, account, error } = await this.queryAiAccount();
+      if (!reachable) {
+        this.log(`[localchat] 服务器不可达（${error}），5 秒后重试重连`);
+        if (!this.stopped) this.reconnectTimer = setTimeout(() => this._safeReconnect(), 5000);
+        return;
+      }
+      if (!account) {
+        this.log('[localchat] AI 助理账号不存在（等待手工注册），10 秒后重试');
+        if (!this.stopped) this.reconnectTimer = setTimeout(() => this._safeReconnect(), 10000);
+        return;
+      }
+      this.botUserId = account.id;
+      this.user = account;
+      // 账号可能已被改名，重连时同步最新昵称，避免群 @ 过滤失效。
+      this.botUsername = account.username || this.botUsername;
+      this.connect();
+    } catch (err) {
+      this.log('[localchat] 重连前检查失败: ' + err.message + '，5 秒后重试');
+      if (!this.stopped) this.reconnectTimer = setTimeout(() => this._safeReconnect(), 5000);
     }
+  }
+
+  async start() {
+    this._kicked = false;
+    this.stopped = false;
+    const account = await this.findAiAccount();
+    if (this.stopped) return null;
+    if (!account) {
+      this.log('[localchat] 尚未注册 AI 助理（请在 LocalChat 界面手动注册）');
+      return null;
+    }
+    this.log(`[localchat] AI 助理就绪: ${account.username} (#${account.id}) @ ${this.serverUrl}`);
+    this.connect();
+    return account;
+  }
+
+  connect() {
+    if (this.stopped || !this.user) return;
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {}
+    }
+
     const ws = new WebSocket(this.wsUrl);
     this.ws = ws;
-
     ws.on('open', () => {
       this.log('[localchat] WS 已连接');
       ws.send(JSON.stringify({ type: 'auth', userId: this.user.id }));
     });
-
     ws.on('message', (raw) => this._onMessage(raw));
-
     ws.on('close', () => {
-      // 仅当前连接关闭才触发重连（旧连接被替换时的 close 不重连）
+      // 旧连接被替换时的 close 不触发重连
       if (this.ws !== ws) return;
+      if (this._kicked) {
+        this.log('[localchat] 账号已被其他连接顶替，停止自动重连');
+        return;
+      }
       this.log('[localchat] WS 断开，3 秒后重连');
       if (!this.stopped) {
         clearTimeout(this.reconnectTimer);
         this.reconnectTimer = setTimeout(() => this._safeReconnect(), 3000);
       }
     });
-
     ws.on('error', () => {});
   }
 
@@ -105,34 +157,27 @@ export class LocalChatConnector {
     } catch {
       return;
     }
-    // H1：整体异常防护，任何消息处理异常都不能崩溃 gateway 进程
     try {
       this._handleMessage(data);
-    } catch (e) {
-      this.log('[localchat] 消息处理异常: ' + e.message);
+    } catch (err) {
+      this.log('[localchat] 消息处理异常: ' + err.message);
     }
   }
 
   _handleMessage(data) {
-    if (!this.user) {
-      // 账号未就绪时仅记录，不处理业务
-      this.log('[localchat] 账号未就绪，忽略消息: ' + (data.type || ''));
-      return;
-    }
-
+    if (!this.user) return;
     if (data.type === 'new_private_msg' || data.type === 'new_group_msg') {
       const msg = data.message;
-      // 过滤机器人自己的消息（服务器回显），避免自循环
+      if (!msg) return;
+      // 过滤机器人自己的回显，避免自循环
       if (Number(msg.sender_id) === Number(this.user.id)) return;
 
       const isGroup = msg.type === 'group';
-      // 群聊：默认仅 @机器人名 时响应
-      if (isGroup && this.mentionOnly && !(msg.content || '').includes('@' + this.botUsername)) return;
+      if (isGroup && this.mentionOnly && !isBotMentioned(msg.content, this.botUsername)) return;
 
-      const chatId = isGroup
-        ? msg.group_id
-        : Number(msg.sender_id) === Number(this.user.id) ? msg.receiver_id : msg.sender_id;
-
+      const chatId = isGroup ? msg.group_id : (
+        Number(msg.sender_id) === Number(this.user.id) ? msg.receiver_id : msg.sender_id
+      );
       const inbound = {
         type: isGroup ? 'group' : 'private',
         chatId,
@@ -143,30 +188,18 @@ export class LocalChatConnector {
         messageId: msg.id,
         createdAt: msg.created_at,
       };
-
       for (const handler of this.handlers) {
         try {
           handler(inbound);
-        } catch (e) {
-          this.log('[localchat] 消息处理器异常: ' + e.message);
+        } catch (err) {
+          this.log('[localchat] 消息处理器异常: ' + err.message);
         }
       }
+    } else if (data.type === 'kicked') {
+      this._kicked = true;
+      this.log(`[localchat] 账号已被其他设备登录顶替，停止自动重连${data.userId ? ` (userId=${data.userId})` : ''}`);
     } else if (data.type === 'error') {
       this.log('[localchat] 服务器错误: ' + (data.message || ''));
-    } else if (data.type === 'friend_request') {
-      // 自动接受好友请求，使用户可以立即与 AI 对话
-      const fromId = data.from && data.from.id;
-      if (fromId) {
-        this.api('/api/friends/accept', {
-          method: 'POST',
-          body: JSON.stringify({ userId: this.user.id, friendId: fromId }),
-        })
-          .then((r) => {
-            if (r.error) this.log('[localchat] 自动接受好友失败: ' + r.error);
-            else this.log('[localchat] 已自动接受好友: ' + ((data.from && data.from.username) || '#' + fromId));
-          })
-          .catch((e) => this.log('[localchat] 自动接受好友异常: ' + e.message));
-      }
     }
   }
 
@@ -174,21 +207,46 @@ export class LocalChatConnector {
     this.handlers.push(handler);
   }
 
-  // 发送文本：type = 'private' | 'group'
   sendText({ type, chatId, content }) {
-    if (!this.ws || this.ws.readyState !== 1) return false;
+    if (!this.ws || this.ws.readyState !== OPEN) return false;
     const payload = type === 'group'
       ? { type: 'group_msg', groupId: chatId, content }
       : { type: 'private_msg', receiverId: chatId, content };
-    this.ws.send(JSON.stringify(payload));
-    return true;
+    try {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // 所有并发 AI 回复共享发送节流（固定窗口 <= 25 条/10 秒），避免超过服务端 WS 限流导致丢段。
+  sendTextQueued(payload) {
+    const run = async () => {
+      for (;;) {
+        if (this.stopped) return false;
+        const now = Date.now();
+        this._sendTimes = this._sendTimes.filter((t) => now - t < OUTBOUND_WINDOW_MS);
+        if (this._sendTimes.length < OUTBOUND_MAX) break;
+        const waitMs = Math.max(50, OUTBOUND_WINDOW_MS - (now - this._sendTimes[0]) + 20);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+      }
+      if (!this.sendText(payload)) return false;
+      this._sendTimes.push(Date.now());
+      return true;
+    };
+    const task = this._sendQueue.then(run, run);
+    this._sendQueue = task.catch(() => {});
+    return task;
   }
 
   stop() {
     this.stopped = true;
     clearTimeout(this.reconnectTimer);
     if (this.ws) {
-      try { this.ws.close(); } catch {}
+      try {
+        this.ws.close();
+      } catch {}
       this.ws = null;
     }
   }

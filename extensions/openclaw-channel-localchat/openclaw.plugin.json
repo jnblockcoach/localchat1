@@ -23,7 +23,7 @@
           },
           "botUserId": {
             "type": ["integer", "null"],
-            "description": "AI 机器人账号 ID（留空则自动注册）"
+            "description": "AI 机器人账号 ID（留空则由服务器端已手工注册的 AI 助理账号决定）"
           },
           "botUsername": {
             "type": "string",

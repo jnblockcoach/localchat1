@@ -30,24 +30,41 @@ async function main() {
   });
   check('创建测试用户', !!tester, JSON.stringify(tester));
 
-  // 2. 机器人连接（自动注册 + WS）
+  // 2. AI 助理账号（1.7-snapshot3 起为手工注册；本脚本在服务器本机自动注册）
+  let status = await api('/api/ai/status');
+  if (!status || !status.account) {
+    const reg = await api('/api/ai/register', {
+      method: 'POST',
+      body: JSON.stringify({ username: `AI助手${t % 1000}` }),
+    });
+    if (reg.error) {
+      console.log(`\n⚠ 无法注册 AI 助理（${reg.error}）`);
+      console.log('  请先在服务器本机启动 OpenClaw gateway，或在 LocalChat 界面注册 AI 助理后重试。\n');
+      process.exit(1);
+    }
+    status = await api('/api/ai/status');
+  }
+  const aiAccount = status.account;
+  check('AI 助理账号可用', !!(aiAccount && aiAccount.id), JSON.stringify(aiAccount && aiAccount.id));
+
+  // 3. 机器人连接（复用已注册 AI 账号 + WS）
   const bot = new LocalChatConnector({
     serverUrl,
-    botUsername: `AI助手${t % 1000}`,
+    botUsername: aiAccount.username,
     log: (m) => console.log('   [bot] ' + m),
   });
   const botUser = await bot.start();
-  check('机器人账号自动注册/复用', botUser && botUser.id, JSON.stringify(botUser && botUser.id));
-  check('机器人 IP-序号', botUser.ip_index >= 1, `ip_index=${botUser.ip_index}`);
+  check('机器人连接并复用 AI 账号', botUser && Number(botUser.id) === Number(aiAccount.id), JSON.stringify(botUser && botUser.id));
+  check('AI display_id 正常', !!(botUser && botUser.display_id), botUser && botUser.display_id);
 
   await wait(500);
 
-  // 3. 互相加好友
+  // 4. 互相加好友
   await api('/api/friends/add', { method: 'POST', body: JSON.stringify({ userId: tester.id, friendId: botUser.id }) });
   await api('/api/friends/accept', { method: 'POST', body: JSON.stringify({ userId: botUser.id, friendId: tester.id }) });
   check('好友关系建立', true);
 
-  // 4. 测试用户 → 机器人 私聊
+  // 5. 测试用户 → 机器人 私聊
   let got = null;
   bot.onMessage((m) => { got = m; });
   const tws = new (await import('ws')).default(`ws://${new URL(serverUrl).host}`);
@@ -58,7 +75,7 @@ async function main() {
   await wait(800);
   check('收到私聊消息', got && got.type === 'private' && got.content === '你好，机器人', JSON.stringify(got));
 
-  // 5. 机器人 → 测试用户 私聊回复
+  // 6. 机器人 → 测试用户 私聊回复
   const ok = bot.sendText({ type: 'private', chatId: tester.id, content: '连接测试成功，这是机器人回复' });
   check('机器人发送私聊', ok);
   let testerGot = null;
@@ -68,7 +85,7 @@ async function main() {
   await wait(800);
   check('测试用户收到机器人回复', testerGot && testerGot.content === '连接测试成功，这是机器人回复');
 
-  // 6. 群聊 @ 触发
+  // 7. 群聊 @ 触发
   const { group } = await api('/api/groups/create', {
     method: 'POST',
     body: JSON.stringify({ name: '连接测试群', creatorId: tester.id, memberIds: [botUser.id] }),
@@ -94,7 +111,7 @@ async function main() {
   await wait(800);
   check('群成员收到机器人群聊回复', groupGot && groupGot.content === '连接测试成功（群聊）');
 
-  // 7. 断线重连
+  // 8. 断线重连
   bot.stop();
   await wait(300);
   check('停止后 WS 关闭', bot.ws === null);

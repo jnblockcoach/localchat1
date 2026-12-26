@@ -1225,3 +1225,35 @@ button {
     padding: 32px 24px;
   }
 }
+
+@media (max-width: 640px) {
+  #app {
+    flex-direction: column;
+  }
+  .sidebar {
+    width: 100%;
+    min-width: 0;
+    max-height: 42vh;
+    border-right: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  .sidebar-list {
+    flex: 1;
+    min-height: 0;
+  }
+  .chat-area {
+    min-height: 0;
+  }
+  .chat-header,
+  .messages {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+}
+
+
+/* AI Workspace 宽弹窗 */
+.modal-wide {
+  width: 720px;
+  max-width: 92vw;
+}

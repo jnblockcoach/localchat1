@@ -12,7 +12,7 @@ export default defineChannelPluginEntry({
     additionalProperties: true,
     properties: {
       serverUrl: { type: 'string', description: 'LocalChat 服务器地址，如 http://127.0.0.1:3000' },
-      botUserId: { type: ['integer', 'null'], description: 'AI 机器人账号 ID（留空自动注册）' },
+      botUserId: { type: ['integer', 'null'], description: 'AI 机器人账号 ID（留空则由服务器端已手工注册的 AI 助理账号决定）' },
       botUsername: { type: 'string', description: '机器人用户名（群聊 @ 触发，默认 AI助手）' },
       mentionOnly: { type: 'boolean', description: '群聊仅 @机器人 时响应（默认 true）' },
     },

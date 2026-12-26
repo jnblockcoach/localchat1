@@ -16,11 +16,12 @@ function getLocalSubnets() {
   return [...subnets];
 }
 
-async function probe(ip, port, timeoutMs) {
+async function probe(ip, port, timeoutMs, tls = false) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const protocol = tls ? 'https' : 'http';
   try {
-    const res = await fetch(`http://${ip}:${port}/api/users/online`, {
+    const res = await fetch(`${protocol}://${ip}:${port}/api/health`, {
       signal: controller.signal,
     });
     if (res.status !== 200) return false;
@@ -38,13 +39,13 @@ async function probe(ip, port, timeoutMs) {
   }
 }
 
-async function scanLocalServers({ ports = [3000], timeoutMs = 400, concurrency = 40 } = {}) {
+async function scanLocalServers({ ports = [3000], timeoutMs = 400, concurrency = 40, tls = false } = {}) {
   const subnets = getLocalSubnets();
   const ips = [];
   for (const sub of subnets) {
     for (let i = 1; i < 255; i++) ips.push(`${sub}.${i}`);
   }
-  const uniquePorts = [...new Set(ports.map((p) => Number(p)).filter((p) => p > 0))];
+  const uniquePorts = [...new Set(ports.map((p) => Number(p)).filter((p) => p > 0 && p <= 65535))];
 
   const found = [];
   let idx = 0;
@@ -52,8 +53,8 @@ async function scanLocalServers({ ports = [3000], timeoutMs = 400, concurrency =
     while (idx < ips.length) {
       const ip = ips[idx++];
       for (const port of uniquePorts) {
-        if (await probe(ip, port, timeoutMs)) {
-          found.push({ ip, port });
+        if (await probe(ip, port, timeoutMs, tls)) {
+          found.push({ ip, port, tls: !!tls });
         }
       }
     }

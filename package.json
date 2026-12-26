@@ -1,7 +1,7 @@
 {
   "name": "localchat",
-  "version": "1.7.0-snapshot.7",
-  "description": "局域网即时通讯系统",
+  "version": "2.0.0",
+  "description": "局域网即时通讯系统（2.0 架构重写：统一校验 + 错误边界）",
   "main": "server/index.js",
   "bin": {
     "localchat": "./cli/index.js"
@@ -10,8 +10,10 @@
     "start": "node server/index.js",
     "localchat": "node cli/index.js",
     "portable": "node portable/index.js",
-    "lint": "eslint server/ public/js/ --fix",
-    "format": "prettier --write \"**/*.{js,json,css,html}\""
+    "lint": "eslint server/ shared/ public/js/ test/ cli/ portable/ extensions/openclaw-channel-localchat --ext .js",
+    "test": "node --test test/*.test.js",
+    "format": "prettier --write \"**/*.{js,json,css,html}\"",
+    "lint:fix": "eslint server/ shared/ public/js/ test/ cli/ portable/ extensions/openclaw-channel-localchat --ext .js --fix"
   },
   "dependencies": {
     "chalk": "^4.1.2",
@@ -23,5 +25,8 @@
   "devDependencies": {
     "eslint": "^8.57.1",
     "prettier": "^3.8.4"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }
